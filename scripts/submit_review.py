@@ -506,6 +506,9 @@ def has_findings_section(review_data: dict | None) -> bool:
     return isinstance(review.get("key_issues_to_review"), list)
 
 
+UNKNOWN_FINDINGS = -1
+
+
 def approve_blocked_by(review_data: dict | None) -> int:
     """How many findings make an APPROVE a lie (0 == safe to approve).
 
@@ -517,9 +520,9 @@ def approve_blocked_by(review_data: dict | None) -> int:
     not bypass that.
     """
     if not has_findings_section(review_data):
-        # Unknown provenance: refuse rather than approve. Returning 1 keeps the caller's
-        # refusal message honest without a separate error path.
-        return 1
+        # Unknown provenance: refuse rather than approve. -1 signals "no findings section at
+        # all", which is a different reason from "findings exist" and must read differently.
+        return UNKNOWN_FINDINGS
     return len(extract_key_issues(review_data))
 
 
@@ -1073,6 +1076,13 @@ def main() -> int:
     # geverifieerde bug zou de poort onterecht openzetten.
     if event == "APPROVE":
         verdict_blocking = approve_blocked_by(review_data)
+        if verdict_blocking == UNKNOWN_FINDINGS:
+            print(
+                "geweigerd: APPROVE zonder bruikbare review-JSON (geen "
+                "key_issues_to_review) — onbekend is niet schoon",
+                file=sys.stderr,
+            )
+            return 1
         if verdict_blocking:
             print(
                 f"geweigerd: APPROVE terwijl de review {verdict_blocking} "

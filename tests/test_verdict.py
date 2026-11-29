@@ -145,10 +145,10 @@ def test_the_approval_guard_blocks_a_verified_bug():
     assert approve_blocked_by(_review(_issue("[hypothetical] Maybe"))) == 1
     assert approve_blocked_by(_review(_issue("[backlog] Later"))) == 1
     assert approve_blocked_by(_review()) == 0
-    # Unknown provenance is not "clean": a payload with no findings section at all refuses.
-    assert approve_blocked_by(None) == 1
-    assert approve_blocked_by({}) == 1
-    assert approve_blocked_by({"review": None}) == 1
+    # Unknown provenance is not "clean", and it is not "a finding" either: its own signal.
+    assert approve_blocked_by(None) == -1
+    assert approve_blocked_by({}) == -1
+    assert approve_blocked_by({"review": None}) == -1
 
 
 def _run_cli(tmp_path, review_json: dict, event: str):
@@ -189,6 +189,13 @@ def test_the_cli_refuses_an_approval_alongside_a_verified_bug(tmp_path):
     )
     assert result.returncode == 1
     assert "geweigerd: APPROVE" in result.stderr, result.stderr[-400:]
+
+
+def test_the_cli_says_unknown_provenance_not_a_missing_finding(tmp_path):
+    """An operator sent looking for a blocking finding that does not exist wastes their time."""
+    result = _run_cli(tmp_path, {"something": "else"}, "APPROVE")
+    assert "key_issues_to_review" in result.stderr, result.stderr[-400:]
+    assert "bevinding(en) bevat" not in result.stderr, result.stderr[-400:]
 
 
 def test_the_cli_does_not_refuse_a_clean_approval(tmp_path):
