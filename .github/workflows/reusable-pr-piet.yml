@@ -527,7 +527,9 @@ jobs:
           # Schrijf de gestructureerde review-JSON naar de step-output, zodat
           # wij die kunnen omzetten naar een formele GitHub review (Copilot-look).
           github_action_config.enable_output: "true"
-          # Harde regel 8: NOOIT auto-approve / auto-merge — altijd human merge.
+          # PR-Agent's eigen auto-approve blijft uit; het formele APPROVE komt van
+          # submit_review.py en alleen bij een review zonder bevindingen
+          # (operator-besluit 2026-11-29, optie A). Mergen doet deze workflow nooit.
           # Deze env-guards overrulen repo-local .pr_agent.toml.
           pr_code_suggestions.commutable_code_suggestions: "false"
           pr_code_suggestions.enable_auto_approve: "false"

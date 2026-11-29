@@ -85,9 +85,14 @@ class NoReviewableRendering(unittest.TestCase):
         self.assertEqual(lines[0], "## PR-Piet review — nothing to review")
         self.assertEqual(lines[1], IDENTITY)
 
-    def test_verdict_is_comment_never_approve(self):
+    def test_verdict_for_an_empty_diff_is_approve(self):
+        """Nothing to review is the cleanest review there is (operator decision 2026-11-29).
+
+        It used to be COMMENT under the blanket "never approve" rule, which left a pull request
+        that touches only lockfiles permanently blocked by any earlier REQUEST_CHANGES.
+        """
         event, blocking, nonblocking, untagged = verdict_from_review(EMPTY_DIFF_FLAT)
-        self.assertEqual(event, "COMMENT")
+        self.assertEqual(event, "APPROVE")
         self.assertEqual((blocking, nonblocking, untagged), (0, 0, 0))
 
 

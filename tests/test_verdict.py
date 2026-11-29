@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from submit_review import verdict_from_review  # noqa: E402
+from submit_review import approve_blocked_by, verdict_from_review
 
 
 def _review(*issues):
@@ -80,13 +80,52 @@ def test_mixed_findings_block_on_the_verified_one():
     assert (blocking, nonblocking, untagged) == (1, 2, 1)
 
 
-def test_no_findings_is_comment():
+def test_no_findings_is_approve():
+    """Operator decision 2026-11-29 (option A): a review with nothing in it approves.
+
+    Without this the bot only ever posted COMMENT or REQUEST_CHANGES, and because the ruleset
+    does not dismiss reviews on push, a REQUEST_CHANGES on an earlier commit blocked a pull
+    request forever — even after every finding was fixed and the new head reviewed clean.
+    Approving is not merging: the workflow never merges and the required approving-review count
+    is zero.
+    """
     event, blocking, nonblocking, untagged = verdict_from_review(_review())
-    assert event == "COMMENT"
+    assert event == "APPROVE"
     assert (blocking, nonblocking, untagged) == (0, 0, 0)
 
 
+def test_non_blocking_findings_still_comment():
+    """Something to say is not the same as nothing to say: only a finding-free review approves."""
+    for tag in ("[hypothetical]", "[backlog]"):
+        event, blocking, _, _ = verdict_from_review(_review(_issue(f"{tag} Something")))
+        assert event == "COMMENT", tag
+        assert blocking == 0
+
+
 def test_tag_matching_is_case_insensitive():
-    event, blocking, _, _ = verdict_from_review(_review(_issue("[VERIFIED-BUG] Shouty")))
+    event, blocking, _, _ = verdict_from_review(
+        _review(_issue("[VERIFIED-BUG] Shouty"))
+    )
     assert event == "REQUEST_CHANGES"
     assert blocking == 1
+
+
+def test_approve_is_refused_when_a_blocking_finding_exists():
+    """Defense-in-depth: an approval must never accompany a verified bug.
+
+    The verdict function only returns APPROVE for a finding-free review, but `--event APPROVE`
+    is still a CLI option, so the refusal lives in the guard rather than in the happy path.
+    """
+    event, blocking, _, _ = verdict_from_review(
+        _review(_issue("[verified-bug] Broken"))
+    )
+    assert event == "REQUEST_CHANGES"
+    assert blocking == 1
+
+
+def test_the_approval_guard_blocks_a_verified_bug():
+    """`--event APPROVE` is a CLI option; the guard is what stops it becoming a rubber stamp."""
+    assert approve_blocked_by(_review(_issue("[verified-bug] Broken"))) == 1
+    assert approve_blocked_by(_review(_issue("[hypothetical] Maybe"))) == 0
+    assert approve_blocked_by(_review()) == 0
+    assert approve_blocked_by(None) == 0

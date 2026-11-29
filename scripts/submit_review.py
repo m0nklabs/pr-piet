@@ -393,8 +393,14 @@ def extract_key_issues(review_data: dict) -> list:
 # REQUEST_CHANGES is voorbehouden aan geverifieerde blokkerende bevindingen.
 # Zijn álle bevindingen expliciet niet-geverifieerd ([hypothetical]/[backlog]
 # tag of "UNCERTAIN:"-inhoud), dan COMMENT — de merge-poort mag niet afhangen
-# van de kans dat de reviewer toevallig niets vindt. Harde regel 8: NOOIT
-# APPROVE; "geen nieuwe bevindingen" is altijd COMMENT.
+# van de kans dat de reviewer toevallig niets vindt.
+#
+# Operator-besluit 2026-11-29 (optie A): een review ZONDER enige bevinding is
+# een APPROVE. Reden: de bot keurde nooit goed en de ruleset dismisset geen
+# reviews bij een push, dus een oude REQUEST_CHANGES blokkeerde een PR
+# permanent — ook nadat alle bevindingen waren opgelost en de nieuwe head
+# schoon was gereviewd. Goedkeuren is niet mergen: de workflow merget nooit en
+# required_approving_review_count staat op 0.
 # Conservatief default: een bevinding ZONDER classificatie-tag telt als
 # blokkerend (oude gedrag), zodat niet-naleving van de prompt nooit milder
 # wordt dan voorheen.
@@ -462,8 +468,28 @@ def verdict_from_review(review_data: dict) -> tuple[str, int, int, int]:
         and not _NONBLOCKING_TAG_RE.search(i.get("issue_header") or "")
     )
     nonblocking = len(issues) - blocking
-    event = "REQUEST_CHANGES" if blocking else "COMMENT"
+    if blocking:
+        event = "REQUEST_CHANGES"
+    elif issues:
+        # Something to say that does not block -> still a comment, not an approval.
+        event = "COMMENT"
+    else:
+        # No findings at all: there is nothing to say, only a verdict (2026-11-29, optie A).
+        event = "APPROVE"
     return event, blocking, nonblocking, untagged
+
+
+def approve_blocked_by(review_data: dict | None) -> int:
+    """How many blocking findings would make an APPROVE a lie (0 == safe to approve).
+
+    Defense-in-depth lives here rather than in main() so it can be tested: verdict_from_review
+    already refuses to approve a review with findings, but --event APPROVE is a CLI option and
+    must not bypass that.
+    """
+    if review_data is None:
+        return 0
+    _, blocking, _, _ = verdict_from_review(review_data)
+    return blocking
 
 
 def is_contentless_review(
@@ -1011,18 +1037,24 @@ def main() -> int:
         else:
             event = "COMMENT"
 
-    # Harde regel 8: NOOIT APPROVE. Altijd human merge — PR-Piet mag een PR
-    # nooit goedkeuren, alleen (informatief) COMMENT of (blokkerend)
-    # REQUEST_CHANGES posten. Defense-in-depth mocht iemand --event APPROVE
-    # doorgeven.
+    # Defense-in-depth in de gevaarlijke richting: een APPROVE mag nooit samengaan met een
+    # blokkerende bevinding. Goedkeuren is niet mergen, maar een groen oordeel op een PR met een
+    # geverifieerde bug zou de poort onterecht openzetten.
     if event == "APPROVE":
-        print("geweigerd: event APPROVE is verboden (harde regel: altijd human merge)")
-        return 1
+        verdict_blocking = approve_blocked_by(review_data)
+        if verdict_blocking:
+            print(
+                f"geweigerd: APPROVE terwijl de review {verdict_blocking} blokkerende "
+                "bevinding(en) bevat"
+            )
+            return 1
 
     # 3b. Clean-skip (operator-beleid 2026-09-24): review zonder bevindingen
     # post NIETS. De workflow-cleanup-step ruimt de inhoudsloze guide-comment
     # en persistent-pointers van deze run op; de groene run is het signaal.
-    if is_contentless_review(body, comments, review_data):
+    # Een lege review post geen tekst, maar een APPROVE moet wél naar GitHub: anders blijft een
+    # oude REQUEST_CHANGES staan (operator-besluit 2026-11-29).
+    if is_contentless_review(body, comments, review_data) and event != "APPROVE":
         print(
             "(clean review zonder bevindingen — niets gepost "
             "(operator-beleid 2026-09-24: lege reviews zijn spam)",

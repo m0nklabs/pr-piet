@@ -79,13 +79,18 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
    `file://`-constructies — die bestaan niet in pr-agent.
 7. **Deze repo moet publiek blijven** — anders werken cross-repo `uses:`
    vanuit andere m0nklabs-repos niet.
-8. **The reviewer workflow never approves or merges pull requests.** Keep
-   PR-Agent's `auto_approve()` / `enable_auto_approve` disabled and
-   `commitable_code_suggestions = false`; the workflow must never submit
-   `APPROVE` or call the merge API. This runtime restriction does not override
-   user-global agent merge policy: an authorized development agent may merge
-   one PR deliberately after completed current-head review, handled findings,
-   the operator's waiting window and fresh activity/base/check verification.
+8. **The reviewer workflow approves a finding-free review, and never merges.**
+   Operator decision 2026-11-29 (option A): a review with **no findings at all**
+   is submitted as `APPROVE`; a review that carries only non-blocking findings
+   stays `COMMENT`, and `[verified-bug]` or untagged findings stay
+   `REQUEST_CHANGES`. The reason is mechanical: the bot never approved and the
+   ruleset does not dismiss reviews on push, so one `CHANGES_REQUESTED` on an
+   earlier commit blocked a pull request forever, even after every finding was
+   fixed and the new head reviewed clean. Approving is not merging — this
+   workflow never calls the merge API and `required_approving_review_count` is
+   zero, so the approval only opens the gate for a human or an authorized agent
+   that merges deliberately. Keep PR-Agent's own `auto_approve()` /
+   `enable_auto_approve` disabled and `commitable_code_suggestions = false`.
    Human-gated areas retain their explicit approval requirements.
 9. **PR-Piet draagt geen productcode bij aan doel-repos** (gecorrigeerd
    2026-11-07; de oude tekst verbood élke commit in doel-repos en sprak
@@ -290,8 +295,8 @@ pr-agent-comment op terug.
      REQUEST_CHANGES alleen bij blokkerende bevindingen ([verified-bug] of
      ongetagd — conservatief default, zodat prompt-niet-naleving nooit milder
      is dan voorheen); alle [hypothetical]/[backlog]/"UNCERTAIN:"-content →
-     COMMENT. NOOIT APPROVE (harde regel 8) — "geen nieuwe bevindingen" is
-     altijd COMMENT. E2E 2026-08-30 (pr-piet-test PR #7): deepseek gaf in
+     COMMENT. Een review zonder énige bevinding is APPROVE (operator-besluit
+     2026-11-29, optie A) — de bot keurt goed, maar merget nooit. E2E 2026-08-30 (pr-piet-test PR #7): deepseek gaf in
      ronde 1 een ongetagde bevinding (`Possible Bug`) — gradering greep
      correct in via de conservatieve default (CHANGES_REQUESTED); ronde 2
      leverde een echte incrementele review (`## Incremental PR Reviewer
