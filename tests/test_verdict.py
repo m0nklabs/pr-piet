@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from submit_review import approve_blocked_by, verdict_from_review
+from submit_review import approve_blocked_by, verdict_from_review  # noqa: E402
 
 
 def _review(*issues):

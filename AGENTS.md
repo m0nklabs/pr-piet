@@ -82,8 +82,9 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
 8. **The reviewer workflow approves a finding-free review, and never merges.**
    Operator decision 2026-11-29 (option A): a review with **no findings at all**
    is submitted as `APPROVE`; a review that carries only non-blocking findings
-   stays `COMMENT`, and `[verified-bug]` or untagged findings stay
-   `REQUEST_CHANGES`. The reason is mechanical: the bot never approved and the
+   — `[hypothetical]`, `[backlog]` or an untagged finding, which the grader has
+   counted as non-blocking since 2026-11-02 — stays `COMMENT`; only a
+   `[verified-bug]` produces `REQUEST_CHANGES`. The reason is mechanical: the bot never approved and the
    ruleset does not dismiss reviews on push, so one `CHANGES_REQUESTED` on an
    earlier commit blocked a pull request forever, even after every finding was
    fixed and the new head reviewed clean. Approving is not merging — this
@@ -292,11 +293,11 @@ pr-agent-comment op terug.
      blijft: auto-review op opened + menselijke `/review`. Tier 2 blijft bewust
      FULL (een second opinion moet de hele PR zien).
   2. **Verdict-gradering** (`submit_review.py verdict_from_review`):
-     REQUEST_CHANGES alleen bij blokkerende bevindingen ([verified-bug] of
-     ongetagd — conservatief default, zodat prompt-niet-naleving nooit milder
-     is dan voorheen); alle [hypothetical]/[backlog]/"UNCERTAIN:"-content →
-     COMMENT. Een review zonder énige bevinding is APPROVE (operator-besluit
-     2026-11-29, optie A) — de bot keurt goed, maar merget nooit. E2E 2026-08-30 (pr-piet-test PR #7): deepseek gaf in
+     REQUEST_CHANGES alleen bij een [verified-bug]; alle [hypothetical]/
+       [backlog]/"UNCERTAIN:"-content en ongetagde bevindingen → COMMENT
+       (ongetagd sinds 2026-11-02 niet-blokkerend; het aantal wordt gelogd).
+       Een review zonder énige bevinding is APPROVE (operator-besluit
+       2026-11-29, optie A) — de bot keurt goed, maar merget nooit. E2E 2026-08-30 (pr-piet-test PR #7): deepseek gaf in
      ronde 1 een ongetagde bevinding (`Possible Bug`) — gradering greep
      correct in via de conservatieve default (CHANGES_REQUESTED); ronde 2
      leverde een echte incrementele review (`## Incremental PR Reviewer
