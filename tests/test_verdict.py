@@ -129,3 +129,49 @@ def test_the_approval_guard_blocks_a_verified_bug():
     assert approve_blocked_by(_review(_issue("[hypothetical] Maybe"))) == 0
     assert approve_blocked_by(_review()) == 0
     assert approve_blocked_by(None) == 0
+
+
+def _run_cli(tmp_path, review_json: dict, event: str):
+    import json
+    import os
+    import subprocess
+
+    payload = tmp_path / "review.json"
+    payload.write_text(json.dumps(review_json))
+    return subprocess.run(
+        [
+            "python3",
+            str(Path(__file__).resolve().parents[1] / "scripts" / "submit_review.py"),
+            "--pr-number", "1",
+            "--review-json", str(payload),
+            "--commit-sha", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+            "--event", event,
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GITHUB_REPOSITORY": "m0nklabs/x", "GITHUB_TOKEN": "fake"},
+        timeout=120,
+    )
+
+
+def test_the_cli_refuses_an_approval_alongside_a_verified_bug(tmp_path):
+    """`--event APPROVE` must not bypass the verdict, even when the caller insists.
+
+    This drives the real entry point, so the guard inside `main()` is covered and not just the
+    pure helper.
+    """
+    result = _run_cli(
+        tmp_path,
+        {"review": {"key_issues_to_review": [
+            {"issue_header": "[verified-bug] Breaks on empty input", "issue_content": "trace"}
+        ]}},
+        "APPROVE",
+    )
+    assert result.returncode == 1
+    assert "geweigerd: APPROVE" in result.stderr, result.stderr[-400:]
+
+
+def test_the_cli_does_not_refuse_a_clean_approval(tmp_path):
+    """The same entry point must let a finding-free approval through to the API."""
+    result = _run_cli(tmp_path, {"review": {"key_issues_to_review": []}}, "APPROVE")
+    assert "geweigerd" not in result.stderr, result.stderr[-400:]

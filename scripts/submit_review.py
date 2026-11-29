@@ -1045,7 +1045,8 @@ def main() -> int:
         if verdict_blocking:
             print(
                 f"geweigerd: APPROVE terwijl de review {verdict_blocking} blokkerende "
-                "bevinding(en) bevat"
+                "bevinding(en) bevat",
+                file=sys.stderr,
             )
             return 1
 
