@@ -83,7 +83,13 @@ def test_mixed_findings_block_on_the_verified_one():
 def test_a_payload_without_a_findings_section_does_not_approve():
     """Garbage or truncated review JSON is unknown, not clean — approving it would approve a
     review that never happened, and clear a stale blocker while doing so."""
-    for garbage in ({}, {"review": None}, {"review": {}}, {"something": "else"}):
+    for garbage in (
+        {},
+        {"review": None},
+        {"review": {}},
+        {"review": "text"},
+        {"something": "else"},
+    ):
         event, blocking, nonblocking, untagged = verdict_from_review(garbage)
         assert event == "COMMENT", garbage
         assert (blocking, nonblocking, untagged) == (0, 0, 0)
@@ -135,8 +141,9 @@ def test_approve_is_refused_when_a_blocking_finding_exists():
 def test_the_approval_guard_blocks_a_verified_bug():
     """`--event APPROVE` is a CLI option; the guard is what stops it becoming a rubber stamp."""
     assert approve_blocked_by(_review(_issue("[verified-bug] Broken"))) == 1
-    assert approve_blocked_by(_review(_issue("[hypothetical] Maybe"))) == 0
-    assert approve_blocked_by(_review(_issue("[backlog] Later"))) == 0
+    # Any finding vetoes an approval: APPROVE means "nothing in this review".
+    assert approve_blocked_by(_review(_issue("[hypothetical] Maybe"))) == 1
+    assert approve_blocked_by(_review(_issue("[backlog] Later"))) == 1
     assert approve_blocked_by(_review()) == 0
     # Unknown provenance is not "clean": a payload with no findings section at all refuses.
     assert approve_blocked_by(None) == 1

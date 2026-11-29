@@ -380,8 +380,17 @@ def load_review_json(path: str) -> dict:
 
 
 def extract_key_issues(review_data: dict) -> list:
-    """Haal key_issues_to_review uit de JSON (met fallback op nested keys)."""
+    """Haal key_issues_to_review uit de JSON (met fallback op nested keys).
+
+    ``{"review": "text"}`` is geldige JSON en garbage invoer; het mag geen AttributeError
+    opleveren maar "geen bevindingen" betekenen — met de wetenschap dat has_findings_section()
+    diezelfde payload als onbekend aanmerkt en een APPROVE dus weigert.
+    """
+    if not isinstance(review_data, dict):
+        return []
     review = review_data.get("review") or review_data
+    if not isinstance(review, dict):
+        return []
     issues = review.get("key_issues_to_review")
     if not isinstance(issues, list):
         return []
@@ -491,22 +500,27 @@ def has_findings_section(review_data: dict | None) -> bool:
     if not isinstance(review_data, dict):
         return False
     review = review_data.get("review") or review_data
+    if not isinstance(review, dict):
+        # `{"review": "text"}` is valid JSON and garbage input; it has no findings section.
+        return False
     return isinstance(review.get("key_issues_to_review"), list)
 
 
 def approve_blocked_by(review_data: dict | None) -> int:
-    """How many blocking findings would make an APPROVE a lie (0 == safe to approve).
+    """How many findings make an APPROVE a lie (0 == safe to approve).
 
-    Defense-in-depth lives here rather than in main() so it can be tested: verdict_from_review
-    already refuses to approve a review with findings, but --event APPROVE is a CLI option and
-    must not bypass that.
+    *Any* finding vetoes an approval, not only a blocking one: the policy is that APPROVE means
+    "this review has nothing in it". A [hypothetical] finding is graded COMMENT for exactly that
+    reason — an APPROVE would clear a stale CHANGES_REQUESTED block without the finding having been
+    read. Defense-in-depth lives here rather than in main() so it can be tested: verdict_from_review
+    already refuses to approve a review with findings, but --event APPROVE is a CLI option and must
+    not bypass that.
     """
     if not has_findings_section(review_data):
         # Unknown provenance: refuse rather than approve. Returning 1 keeps the caller's
         # refusal message honest without a separate error path.
         return 1
-    _, blocking, _, _ = verdict_from_review(review_data)
-    return blocking
+    return len(extract_key_issues(review_data))
 
 
 def is_contentless_review(
@@ -1061,7 +1075,7 @@ def main() -> int:
         verdict_blocking = approve_blocked_by(review_data)
         if verdict_blocking:
             print(
-                f"geweigerd: APPROVE terwijl de review {verdict_blocking} blokkerende "
+                f"geweigerd: APPROVE terwijl de review {verdict_blocking} "
                 "bevinding(en) bevat",
                 file=sys.stderr,
             )
