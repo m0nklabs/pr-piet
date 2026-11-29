@@ -380,8 +380,17 @@ def load_review_json(path: str) -> dict:
 
 
 def extract_key_issues(review_data: dict) -> list:
-    """Haal key_issues_to_review uit de JSON (met fallback op nested keys)."""
+    """Haal key_issues_to_review uit de JSON (met fallback op nested keys).
+
+    ``{"review": "text"}`` is geldige JSON en garbage invoer; het mag geen AttributeError
+    opleveren maar "geen bevindingen" betekenen — met de wetenschap dat has_findings_section()
+    diezelfde payload als onbekend aanmerkt en een APPROVE dus weigert.
+    """
+    if not isinstance(review_data, dict):
+        return []
     review = review_data.get("review") or review_data
+    if not isinstance(review, dict):
+        return []
     issues = review.get("key_issues_to_review")
     if not isinstance(issues, list):
         return []
@@ -393,11 +402,17 @@ def extract_key_issues(review_data: dict) -> list:
 # REQUEST_CHANGES is voorbehouden aan geverifieerde blokkerende bevindingen.
 # Zijn álle bevindingen expliciet niet-geverifieerd ([hypothetical]/[backlog]
 # tag of "UNCERTAIN:"-inhoud), dan COMMENT — de merge-poort mag niet afhangen
-# van de kans dat de reviewer toevallig niets vindt. Harde regel 8: NOOIT
-# APPROVE; "geen nieuwe bevindingen" is altijd COMMENT.
-# Conservatief default: een bevinding ZONDER classificatie-tag telt als
-# blokkerend (oude gedrag), zodat niet-naleving van de prompt nooit milder
-# wordt dan voorheen.
+# van de kans dat de reviewer toevallig niets vindt.
+#
+# Operator-besluit 2026-11-29 (optie A): een review ZONDER enige bevinding is
+# een APPROVE. Reden: de bot keurde nooit goed en de ruleset dismisset geen
+# reviews bij een push, dus een oude REQUEST_CHANGES blokkeerde een PR
+# permanent — ook nadat alle bevindingen waren opgelost en de nieuwe head
+# schoon was gereviewd. Goedkeuren is niet mergen: de workflow merget nooit en
+# required_approving_review_count staat op 0.
+# Een bevinding ZONDER classificatie-tag telt sinds 2026-11-02 als
+# NIET-blokkerend (zie verdict_from_review); het aantal wordt gelogd zodat
+# prompt-niet-naleving zichtbaar blijft.
 # ---------------------------------------------------------------------------
 _NONBLOCKING_TAG_RE = re.compile(r"\[(hypothetical|backlog)\]", re.IGNORECASE)
 _VERIFIED_TAG_RE = re.compile(r"\[verified-bug\]", re.IGNORECASE)
@@ -462,8 +477,53 @@ def verdict_from_review(review_data: dict) -> tuple[str, int, int, int]:
         and not _NONBLOCKING_TAG_RE.search(i.get("issue_header") or "")
     )
     nonblocking = len(issues) - blocking
-    event = "REQUEST_CHANGES" if blocking else "COMMENT"
+    if blocking:
+        event = "REQUEST_CHANGES"
+    elif issues or not has_findings_section(review_data):
+        # Something to say that does not block, or no findings section at all (garbage or
+        # truncated payload): a comment, never an approval.
+        event = "COMMENT"
+    else:
+        # A findings list that exists and is empty: nothing to say, only a verdict
+        # (2026-11-29, optie A).
+        event = "APPROVE"
     return event, blocking, nonblocking, untagged
+
+
+def has_findings_section(review_data: dict | None) -> bool:
+    """True when the payload actually carries a findings list, empty or not.
+
+    "No findings" and "this payload has no findings field at all" are different facts: the second
+    is a garbage or truncated review, and grading it APPROVE would approve a review that never
+    happened — which also clears a stale CHANGES_REQUESTED blocker.
+    """
+    if not isinstance(review_data, dict):
+        return False
+    review = review_data.get("review") or review_data
+    if not isinstance(review, dict):
+        # `{"review": "text"}` is valid JSON and garbage input; it has no findings section.
+        return False
+    return isinstance(review.get("key_issues_to_review"), list)
+
+
+UNKNOWN_FINDINGS = -1
+
+
+def approve_blocked_by(review_data: dict | None) -> int:
+    """How many findings make an APPROVE a lie (0 == safe to approve).
+
+    *Any* finding vetoes an approval, not only a blocking one: the policy is that APPROVE means
+    "this review has nothing in it". A [hypothetical] finding is graded COMMENT for exactly that
+    reason — an APPROVE would clear a stale CHANGES_REQUESTED block without the finding having been
+    read. Defense-in-depth lives here rather than in main() so it can be tested: verdict_from_review
+    already refuses to approve a review with findings, but --event APPROVE is a CLI option and must
+    not bypass that.
+    """
+    if not has_findings_section(review_data):
+        # Unknown provenance: refuse rather than approve. -1 signals "no findings section at
+        # all", which is a different reason from "findings exist" and must read differently.
+        return UNKNOWN_FINDINGS
+    return len(extract_key_issues(review_data))
 
 
 def is_contentless_review(
@@ -1011,18 +1071,32 @@ def main() -> int:
         else:
             event = "COMMENT"
 
-    # Harde regel 8: NOOIT APPROVE. Altijd human merge — PR-Piet mag een PR
-    # nooit goedkeuren, alleen (informatief) COMMENT of (blokkerend)
-    # REQUEST_CHANGES posten. Defense-in-depth mocht iemand --event APPROVE
-    # doorgeven.
+    # Defense-in-depth in de gevaarlijke richting: een APPROVE mag nooit samengaan met een
+    # blokkerende bevinding. Goedkeuren is niet mergen, maar een groen oordeel op een PR met een
+    # geverifieerde bug zou de poort onterecht openzetten.
     if event == "APPROVE":
-        print("geweigerd: event APPROVE is verboden (harde regel: altijd human merge)")
-        return 1
+        verdict_blocking = approve_blocked_by(review_data)
+        if verdict_blocking == UNKNOWN_FINDINGS:
+            print(
+                "geweigerd: APPROVE zonder bruikbare review-JSON (geen "
+                "key_issues_to_review) — onbekend is niet schoon",
+                file=sys.stderr,
+            )
+            return 1
+        if verdict_blocking:
+            print(
+                f"geweigerd: APPROVE terwijl de review {verdict_blocking} "
+                "bevinding(en) bevat",
+                file=sys.stderr,
+            )
+            return 1
 
     # 3b. Clean-skip (operator-beleid 2026-09-24): review zonder bevindingen
     # post NIETS. De workflow-cleanup-step ruimt de inhoudsloze guide-comment
     # en persistent-pointers van deze run op; de groene run is het signaal.
-    if is_contentless_review(body, comments, review_data):
+    # Een lege review post geen tekst, maar een APPROVE moet wél naar GitHub: anders blijft een
+    # oude REQUEST_CHANGES staan (operator-besluit 2026-11-29).
+    if is_contentless_review(body, comments, review_data) and event != "APPROVE":
         print(
             "(clean review zonder bevindingen — niets gepost "
             "(operator-beleid 2026-09-24: lege reviews zijn spam)",
