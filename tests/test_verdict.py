@@ -80,6 +80,15 @@ def test_mixed_findings_block_on_the_verified_one():
     assert (blocking, nonblocking, untagged) == (1, 2, 1)
 
 
+def test_a_payload_without_a_findings_section_does_not_approve():
+    """Garbage or truncated review JSON is unknown, not clean — approving it would approve a
+    review that never happened, and clear a stale blocker while doing so."""
+    for garbage in ({}, {"review": None}, {"review": {}}, {"something": "else"}):
+        event, blocking, nonblocking, untagged = verdict_from_review(garbage)
+        assert event == "COMMENT", garbage
+        assert (blocking, nonblocking, untagged) == (0, 0, 0)
+
+
 def test_no_findings_is_approve():
     """Operator decision 2026-11-29 (option A): a review with nothing in it approves.
 
@@ -127,8 +136,12 @@ def test_the_approval_guard_blocks_a_verified_bug():
     """`--event APPROVE` is a CLI option; the guard is what stops it becoming a rubber stamp."""
     assert approve_blocked_by(_review(_issue("[verified-bug] Broken"))) == 1
     assert approve_blocked_by(_review(_issue("[hypothetical] Maybe"))) == 0
+    assert approve_blocked_by(_review(_issue("[backlog] Later"))) == 0
     assert approve_blocked_by(_review()) == 0
-    assert approve_blocked_by(None) == 0
+    # Unknown provenance is not "clean": a payload with no findings section at all refuses.
+    assert approve_blocked_by(None) == 1
+    assert approve_blocked_by({}) == 1
+    assert approve_blocked_by({"review": None}) == 1
 
 
 def _run_cli(tmp_path, review_json: dict, event: str):
@@ -172,6 +185,12 @@ def test_the_cli_refuses_an_approval_alongside_a_verified_bug(tmp_path):
 
 
 def test_the_cli_does_not_refuse_a_clean_approval(tmp_path):
-    """The same entry point must let a finding-free approval through to the API."""
+    """The same entry point must let a finding-free approval through to the submission call.
+
+    The token is fake, so GitHub answers 401 — a deterministic outcome rather than a live
+    dependency — and the assertion is that the *submission endpoint* was reached: a refusal, a
+    crash before submission or an early return would all fail it.
+    """
     result = _run_cli(tmp_path, {"review": {"key_issues_to_review": []}}, "APPROVE")
     assert "geweigerd" not in result.stderr, result.stderr[-400:]
+    assert "pulls/1/reviews" in result.stderr, result.stderr[-400:]

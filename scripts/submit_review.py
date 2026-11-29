@@ -401,9 +401,9 @@ def extract_key_issues(review_data: dict) -> list:
 # permanent — ook nadat alle bevindingen waren opgelost en de nieuwe head
 # schoon was gereviewd. Goedkeuren is niet mergen: de workflow merget nooit en
 # required_approving_review_count staat op 0.
-# Conservatief default: een bevinding ZONDER classificatie-tag telt als
-# blokkerend (oude gedrag), zodat niet-naleving van de prompt nooit milder
-# wordt dan voorheen.
+# Een bevinding ZONDER classificatie-tag telt sinds 2026-11-02 als
+# NIET-blokkerend (zie verdict_from_review); het aantal wordt gelogd zodat
+# prompt-niet-naleving zichtbaar blijft.
 # ---------------------------------------------------------------------------
 _NONBLOCKING_TAG_RE = re.compile(r"\[(hypothetical|backlog)\]", re.IGNORECASE)
 _VERIFIED_TAG_RE = re.compile(r"\[verified-bug\]", re.IGNORECASE)
@@ -470,13 +470,28 @@ def verdict_from_review(review_data: dict) -> tuple[str, int, int, int]:
     nonblocking = len(issues) - blocking
     if blocking:
         event = "REQUEST_CHANGES"
-    elif issues:
-        # Something to say that does not block -> still a comment, not an approval.
+    elif issues or not has_findings_section(review_data):
+        # Something to say that does not block, or no findings section at all (garbage or
+        # truncated payload): a comment, never an approval.
         event = "COMMENT"
     else:
-        # No findings at all: there is nothing to say, only a verdict (2026-11-29, optie A).
+        # A findings list that exists and is empty: nothing to say, only a verdict
+        # (2026-11-29, optie A).
         event = "APPROVE"
     return event, blocking, nonblocking, untagged
+
+
+def has_findings_section(review_data: dict | None) -> bool:
+    """True when the payload actually carries a findings list, empty or not.
+
+    "No findings" and "this payload has no findings field at all" are different facts: the second
+    is a garbage or truncated review, and grading it APPROVE would approve a review that never
+    happened — which also clears a stale CHANGES_REQUESTED blocker.
+    """
+    if not isinstance(review_data, dict):
+        return False
+    review = review_data.get("review") or review_data
+    return isinstance(review.get("key_issues_to_review"), list)
 
 
 def approve_blocked_by(review_data: dict | None) -> int:
@@ -486,8 +501,10 @@ def approve_blocked_by(review_data: dict | None) -> int:
     already refuses to approve a review with findings, but --event APPROVE is a CLI option and
     must not bypass that.
     """
-    if review_data is None:
-        return 0
+    if not has_findings_section(review_data):
+        # Unknown provenance: refuse rather than approve. Returning 1 keeps the caller's
+        # refusal message honest without a separate error path.
+        return 1
     _, blocking, _, _ = verdict_from_review(review_data)
     return blocking
 
