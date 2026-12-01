@@ -70,6 +70,13 @@ ignore_pr_labels = []
 ignore_pr_authors = []
 
 [pr_reviewer]
+# Prompt-budget voor de bevindingen-state. De state bewaart per bevinding
+# maximaal 2000 tekens (submit_review.py:_MAX_STATE_CONTENT, operator-besluit
+# 2026-12-01), dus met deze 16000 passen er ~7 eerdere bevindingen in het
+# blok — bij de oude cap van 400 tekens waren dat er ~15 met dezelfde
+# 8000-limiet. Zonder deze verhoging zou de dedupe-dekking van de state
+# instorten zodra de cap omhoog ging (bevinding op pr-piet #12).
+max_previous_findings_chars = 16000
 # review_heading staat NIET hier maar per tier in de workflow
 # (config.review_heading): de toml wordt door beide tiers gedeeld, dus een
 # waarde hier zou tier 2 het label van tier 1 geven. De workflow geeft dezelfde

@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
@@ -155,29 +156,73 @@ _FINDINGS_STATE_RE = re.compile(
     r"<!--\s*" + FINDINGS_STATE_MARKER + r"\s*(\{.*?\})\s*-->", re.DOTALL
 )
 _MAX_STATE_FINDINGS = 20
-_MAX_STATE_CONTENT = 400
+_MAX_STATE_CONTENT = 2000
+# Harde grens op de hele state-marker (zie findings_state_marker).
+_MAX_STATE_MARKER = 30000
+# GitHub weigert een review-body boven 65.536 tekens. De marker deelt die ruimte
+# met de gerenderde body, dus de effectieve grens is wat er nog over is
+# (blocking bevinding op pr-piet #12: 8 x 5000 tekens gaf 69.948).
+GITHUB_BODY_LIMIT = 65536
+_BODY_HEADROOM = 500
+# Bovengrens voor een kale identiteit ('path::header'); daarboven komt er een
+# hash bij in plaats van de key in te korten. Path en header worden NIET
+# geclipt: de identiteit moet op de echte waarden werken (en de marker als
+# geheel wordt apart begrensd, zie findings_state_marker).
+_MAX_STATE_KEY = 400
+
+
+def _line_number(value) -> int | None:
+    """Regelnummers zijn modeloutput: coerced naar int of None.
+
+    Ze gingen ongewijzigd de marker in, dus een model dat hier tekst of een lijst
+    neerzet kon de marker-cap omzeilen (blocking bevinding op pr-piet #12).
+    """
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if 0 <= number <= 10_000_000 else None
 
 
 def _finding_key(issue: dict) -> str:
-    """Stabiele identiteit: bestand + header (regels verschuiven per commit)."""
+    """Stabiele identiteit: bestand + header (regels verschuiven per commit).
+
+    Korte keys blijven byte-identiek aan vroeger, zodat bestaande markers
+    herkend worden. Een path of header boven de clipgrens krijgt een korte
+    hash erbij: begrensd qua lengte, maar twee verschillende lange headers
+    botsen niet op elkaar.
+    """
     path = (issue.get("relevant_file") or "").strip()
     header = (issue.get("issue_header") or "").strip()
-    return f"{path}::{header}"
+    key = f"{path}::{header}"
+    # De identiteit wordt NIET geclipt: dat gaf twee problemen tegelijk —
+    # her-invoer van bewaarde velden leverde een ander id op (dubbele entry,
+    # 'Identity drift') en twee headers die pas ná de clipgrens verschilden
+    # botsten ('Cap bypass'). Alleen bij een lange key komt er een hash bij, en
+    # die gaat over de RUWE key, zodat hij reproduceerbaar is uit wat we opslaan.
+    if len(key) <= _MAX_STATE_KEY:
+        return key
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+    return f"{key[:40]}…#{digest}"
 
 
 def _state_entry(issue: dict, state: str) -> dict:
     content = (issue.get("issue_content") or "").strip()
     if len(content) > _MAX_STATE_CONTENT:
         content = content[:_MAX_STATE_CONTENT].rstrip() + "…"
-    return {
+    entry = {
         "id": _finding_key(issue),
         "state": state,
+        # Ruwe waarden: de identiteit en de pr_paths-filter moeten op het echte
+        # pad werken. De totale marker wordt apart begrensd (zie
+        # findings_state_marker), dus dit kan de bodylimiet niet laten klappen.
         "path": (issue.get("relevant_file") or "").strip(),
-        "start_line": issue.get("start_line"),
-        "end_line": issue.get("end_line"),
+        "start_line": _line_number(issue.get("start_line")),
+        "end_line": _line_number(issue.get("end_line")),
         "header": (issue.get("issue_header") or "").strip(),
         "content": content,
     }
+    return entry
 
 
 def parse_findings_state(body: str) -> list[dict]:
@@ -237,22 +282,61 @@ def build_findings_state(
     """
     current = [_state_entry(i, "active") for i in current_issues if isinstance(i, dict)]
     current_keys = {entry["id"] for entry in current}
+    # Markers van vóór de hash-invoering bewaren de kale 'path::header' (met het
+    # volledige pad en de volledige header). Reken die vorm ook als match, anders
+    # verschijnt een bevinding één ronde dubbel: active met de nieuwe id plus
+    # resolved met de oude (blocking bevinding op #12).
+    current_keys |= {
+        f"{(i.get('relevant_file') or '').strip()}::{(i.get('issue_header') or '').strip()}"
+        for i in current_issues
+        if isinstance(i, dict)
+    }
     resolved = [
         {**entry, "state": "resolved"}
         for entry in previous
         if entry.get("id") not in current_keys
         and entry.get("state") != "resolved"
-        and (not pr_paths or entry.get("path") in pr_paths)
+        # Oudere markers kunnen nog een geclipt pad met vlag bevatten; die
+        # bewaren we liever dan hem stil te verliezen.
+        and (
+            not pr_paths
+            or entry.get("path_truncated")
+            or entry.get("path") in pr_paths
+        )
     ]
     return (current + resolved)[:_MAX_STATE_FINDINGS]
 
 
-def findings_state_marker(findings: list[dict]) -> str:
-    """HTML-comment met de state; onzichtbaar in de gerenderde review."""
+def findings_state_marker(findings: list[dict], max_len: int = _MAX_STATE_MARKER) -> str:
+    """HTML-comment met de state; onzichtbaar in de gerenderde review.
+
+    GitHub weigert een review-body boven 65.536 tekens, en een review die niet
+    geplaatst kan worden is precies de faalmodus die we niet willen. Daarom
+    een harde grens op het marker-payload.
+
+    Er valt van achteren af. Omdat `build_findings_state` actieve bevindingen
+    vooraan zet en resolved daarachter, sneuvelen normaal eerst de resolved
+    entries — maar dat is geen garantie: is de actieve set zelf te groot, dan
+    gaan er ook actieve bevindingen af. Bewust: een marker die de review laat
+    mislukken is erger dan een ingekorte state.
+    """
     if not findings:
         return ""
-    payload = json.dumps({"findings": findings}, ensure_ascii=False, separators=(",", ":"))
-    return f"<!-- {FINDINGS_STATE_MARKER} {payload} -->"
+    # Van achteren inkorten: normaal zijn dat de resolved-entries (actief staat
+    # vooraan), maar bij een te grote actieve set gaat er ook actief af.
+    limit = max(0, min(max_len, _MAX_STATE_MARKER))
+    trimmed = list(findings)
+    while trimmed:
+        payload = json.dumps(
+            {"findings": trimmed}, ensure_ascii=False, separators=(",", ":")
+        )
+        marker = f"<!-- {FINDINGS_STATE_MARKER} {payload} -->"
+        if len(marker) <= limit:
+            return marker
+        trimmed = trimmed[:-1]
+    # Zelfs één entry past niet: dan liever géén state dan een review die
+    # GitHub weigert. Er is geen uitzondering meer die ongecontroleerd teruggeeft.
+    return ""
 
 
 def already_reviewed(repo: str, pr_number: str, token: str, commit_sha: str) -> bool:
@@ -1197,12 +1281,23 @@ def main() -> int:
                 previous_state,
                 pr_paths,
             )
-            marker = findings_state_marker(state)
+            # Deel de bodyruimte: de marker mag alleen wat er nog over is.
+            budget = GITHUB_BODY_LIMIT - len(body) - _BODY_HEADROOM
+            marker = findings_state_marker(state, max_len=budget)
             if marker:
                 body = body.rstrip() + "\n\n" + marker
+                persisted = marker.count('"state":"active"') + marker.count('"state":"resolved"')
                 print(
-                    f"(finding-state: {sum(1 for f in state if f['state'] == 'active')} active, "
-                    f"{sum(1 for f in state if f['state'] == 'resolved')} resolved)",
+                    f"(finding-state: {len(state)} verzameld, {persisted} opgeslagen, "
+                    f"marker {len(marker)} tekens)",
+                    file=sys.stderr,
+                )
+            elif state:
+                # Niet stil: de state past niet binnen de marker-grens en wordt
+                # daarom NIET opgeslagen. Dat mag zichtbaar zijn in de log.
+                print(
+                    f"::warning::finding-state niet opgeslagen: {len(state)} bevindingen "
+                    f"passen niet binnen de resterende bodyruimte ({budget} tekens)",
                     file=sys.stderr,
                 )
         except Exception as error:  # noqa: BLE001 - state is een extraatje, nooit fataal
