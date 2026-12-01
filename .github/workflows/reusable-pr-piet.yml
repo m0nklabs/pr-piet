@@ -46,10 +46,10 @@ on:
         type: string
         default: "http://172.17.0.1:11434/v1"
       model_tier1:
-        description: "Tier-1 model (via gateway). TIJDELIJK glm-5.3-flash (operator-besluit 2026-11-24): de Copilot-abonnement-quota is uitgeput (HTTP 402 quota_exceeded op github-copilot/openai/gpt-6.1-sol), waardoor elke review faalde. Open-weights, factureert niet op de Copilot-quota. Terugdraaien = deze default weer op openai/github-copilot/openai/gpt-6.1-sol zetten. Een faal wordt rode run (harde regel 2)."
+        description: "Tier-1 model (via gateway). Sinds 2026-12-01 weer github-copilot/openai/gpt-6.1-sol: closed-weights, factureert op de Copilot-abonnement-quota, temperature=1 via de bridge. Van 2026-11-24 t/m 2026-11-30 stond hier openai/z-ai/glm-5.3-flash omdat de Copilot-quota uitgeput was (HTTP 402 quota_exceeded). Is de quota weer op, zet dan model_tier1 terug op openai/z-ai/glm-5.3-flash en dit label op glm-5.3-flash. Een faal wordt altijd een rode run (harde regel 2)."
         required: false
         type: string
-        default: "openai/z-ai/glm-5.3-flash"
+        default: "openai/github-copilot/openai/gpt-6.1-sol"
       model_tier2:
         description: "Tier-2 second-opinion model — draait NIET automatisch (enable_tier2 default false); handmatig via een /review2-comment."
         required: false
@@ -59,7 +59,7 @@ on:
         description: "Alleen voor de weergave in de check-naam, zonder de openai/-routingprefix (bv. gpt-6.1-sol). Puur cosmetisch: het echte model komt uit model_tier1."
         required: false
         type: string
-        default: "glm-5.3-flash"
+        default: "gpt-6.1-sol"
       enable_tier2:
         description: "Tier 2 (second opinion) AUTOMATISCH aan/uit — default false; /review2 werkt altijd, ongeacht deze vlag."
         required: false
