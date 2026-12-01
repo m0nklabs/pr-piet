@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
@@ -174,11 +175,34 @@ def _clip(value: str, maximum: int) -> str:
     return value
 
 
+def _line_number(value) -> int | None:
+    """Regelnummers zijn modeloutput: coerced naar int of None.
+
+    Ze gingen ongewijzigd de marker in, dus een model dat hier tekst of een lijst
+    neerzet kon de marker-cap omzeilen (blocking bevinding op pr-piet #12).
+    """
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if 0 <= number <= 10_000_000 else None
+
+
 def _finding_key(issue: dict) -> str:
-    """Stabiele identiteit: bestand + header (regels verschuiven per commit)."""
-    path = _clip(issue.get("relevant_file") or "", _MAX_STATE_PATH)
-    header = _clip(issue.get("issue_header") or "", _MAX_STATE_HEADER)
-    return f"{path}::{header}"
+    """Stabiele identiteit: bestand + header (regels verschuiven per commit).
+
+    Korte keys blijven byte-identiek aan vroeger, zodat bestaande markers
+    herkend worden. Een path of header boven de clipgrens krijgt een korte
+    hash erbij: begrensd qua lengte, maar twee verschillende lange headers
+    botsen niet op elkaar.
+    """
+    path = (issue.get("relevant_file") or "").strip()
+    header = (issue.get("issue_header") or "").strip()
+    key = f"{path}::{header}"
+    if len(path) > _MAX_STATE_PATH or len(header) > _MAX_STATE_HEADER:
+        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+        return f"{_clip(path, _MAX_STATE_PATH)}::{_clip(header, _MAX_STATE_HEADER)}#{digest}"
+    return key
 
 
 def _state_entry(issue: dict, state: str) -> dict:
@@ -189,8 +213,8 @@ def _state_entry(issue: dict, state: str) -> dict:
         "id": _finding_key(issue),
         "state": state,
         "path": _clip(issue.get("relevant_file") or "", _MAX_STATE_PATH),
-        "start_line": issue.get("start_line"),
-        "end_line": issue.get("end_line"),
+        "start_line": _line_number(issue.get("start_line")),
+        "end_line": _line_number(issue.get("end_line")),
         "header": _clip(issue.get("issue_header") or "", _MAX_STATE_HEADER),
         "content": content,
     }
@@ -281,14 +305,17 @@ def findings_state_marker(findings: list[dict]) -> str:
     # Van achteren inkorten: normaal zijn dat de resolved-entries (actief staat
     # vooraan), maar bij een te grote actieve set gaat er ook actief af.
     trimmed = list(findings)
-    while True:
+    while trimmed:
         payload = json.dumps(
             {"findings": trimmed}, ensure_ascii=False, separators=(",", ":")
         )
         marker = f"<!-- {FINDINGS_STATE_MARKER} {payload} -->"
-        if len(marker) <= _MAX_STATE_MARKER or len(trimmed) <= 1:
+        if len(marker) <= _MAX_STATE_MARKER:
             return marker
         trimmed = trimmed[:-1]
+    # Zelfs één entry past niet: dan liever géén state dan een review die
+    # GitHub weigert. Er is geen uitzondering meer die ongecontroleerd teruggeeft.
+    return ""
 
 
 def already_reviewed(repo: str, pr_number: str, token: str, commit_sha: str) -> bool:

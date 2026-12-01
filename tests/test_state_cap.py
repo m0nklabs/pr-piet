@@ -59,6 +59,31 @@ class TestStateCap(unittest.TestCase):
         # bewaarde id's zijn een prefix van de input — niet de nieuwste.
         self.assertEqual([e["id"] for e in trimmed], [f["id"] for f in findings[: len(trimmed)]])
 
+    def test_model_derived_line_numbers_cannot_inflate_the_marker(self):
+        """start_line/end_line gingen ongeclipt mee: een 120k-tekens string gaf
+        een marker van 240k (bevinding op #12). Nu ge-coerced naar int of None."""
+        entry = submit_review._state_entry(
+            {"relevant_file": "a.py", "issue_header": "[backlog] x",
+             "issue_content": "c", "start_line": "9" * 120000, "end_line": ["a", "b"]},
+            "active",
+        )
+        self.assertIsNone(entry["start_line"])
+        self.assertIsNone(entry["end_line"])
+        self.assertLessEqual(len(submit_review.findings_state_marker([entry])), 500)
+
+    def test_short_keys_stay_backwards_compatible(self):
+        """Bestaande markers moeten herkend blijven: korte keys veranderen niet."""
+        issue = {"relevant_file": "x/y.py", "issue_header": "[backlog] t"}
+        self.assertEqual(submit_review._finding_key(issue), "x/y.py::[backlog] t")
+
+    def test_overlong_header_gets_a_bounded_unique_key(self):
+        issue = {"relevant_file": "a.py", "issue_header": "[verified-bug] " + "h" * 5000}
+        key = submit_review._finding_key(issue)
+        self.assertLessEqual(len(key), submit_review._MAX_STATE_HEADER + 40)
+        other = dict(issue, issue_header="[verified-bug] " + "h" * 5001)
+        self.assertNotEqual(key, submit_review._finding_key(other),
+                            "twee lange headers mogen niet op dezelfde key vallen")
+
     def test_single_huge_entry_cannot_bypass_the_marker_cap(self):
         """De trimmer stopt bij één entry; zonder clips op path/header leverde
         die escape een marker van 140k op (blocking bevinding op #12)."""
