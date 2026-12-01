@@ -79,6 +79,83 @@ class TestSilentDegradationFailsClosed(unittest.TestCase):
         self.assertEqual(rc, 0)
         posted.assert_called_once()
 
+    def test_approve_refused_falls_back_to_comment(self):
+        """Een schone review probeert APPROVE; weigert GitHub dat ("GitHub
+        Actions is not permitted to approve pull requests"), dan moet er een
+        COMMENT volgen in plaats van een groene run zonder enige review.
+
+        Aanleiding 2026-12-01: m0nklabs/pr-piet stond op
+        can_approve_pull_request_reviews=false, waardoor een finding-vrije
+        review NUL review opleverde terwijl de status-thread "no findings" zei.
+        """
+        json_path = Path(__file__).resolve().parents[1] / ".scratch" / "test_review_clean.json"
+        json_path.parent.mkdir(exist_ok=True)
+        json_path.write_text('{"review": {"key_issues_to_review": []}}', encoding="utf-8")
+
+        refused = RuntimeError(
+            'GitHub API 422: {"message":"Unprocessable Entity",'
+            '"errors":["GitHub Actions is not permitted to approve pull requests."]}'
+        )
+        calls = []
+
+        def fake_request(method, url, token, payload=None, *a, **kw):
+            calls.append(dict(payload or {}))
+            if len(calls) == 1:
+                raise refused
+            return {"id": 2, "html_url": "https://example.test/r/2"}
+
+        with mock.patch.object(submit_review, "get_added_lines_per_file",
+                               return_value={}), \
+             mock.patch.object(submit_review, "_request",
+                               side_effect=fake_request), \
+             mock.patch.object(submit_review, "find_reviews_for_head",
+                               return_value=[]), \
+             mock.patch.object(submit_review, "latest_findings_state",
+                               return_value=[]):
+            rc = _run_main(["--review-json", str(json_path)])
+
+        self.assertEqual(rc, 0, "de terugval moet slagen, niet stil eindigen")
+        self.assertEqual(len(calls), 2, "één geweigerde APPROVE + één terugval")
+        self.assertEqual(calls[0].get("event"), "APPROVE")
+        self.assertEqual(calls[1].get("event"), "COMMENT",
+                         "de terugval moet een review opleveren, geen tweede APPROVE")
+
+    def test_approve_and_comment_both_refused_returns_rc1(self):
+        """Mislukt óók de COMMENT-terugval, dan is er nog steeds geen review.
+
+        rc 1 betekent: er is géén review gepost. Let op — de workflow vertaalt
+        rc 1 op dit moment NIET naar een rode run (alleen rc 3 doet dat, zie
+        reusable-pr-piet.yml), dus dit pad eindigt groen zonder review. Deze
+        test legt de code-contract vast; het rood maken van rc 1 is een
+        aparte, org-brede beslissing.
+        """
+        json_path = Path(__file__).resolve().parents[1] / ".scratch" / "test_review_clean2.json"
+        json_path.parent.mkdir(exist_ok=True)
+        json_path.write_text('{"review": {"key_issues_to_review": []}}', encoding="utf-8")
+
+        calls = []
+
+        def fake_request(method, url, token, payload=None, *a, **kw):
+            calls.append(dict(payload or {}))
+            raise RuntimeError(
+                'GitHub API 422: {"errors":["GitHub Actions is not permitted '
+                'to approve pull requests."]}'
+            )
+
+        with mock.patch.object(submit_review, "get_added_lines_per_file",
+                               return_value={}), \
+             mock.patch.object(submit_review, "_request",
+                               side_effect=fake_request), \
+             mock.patch.object(submit_review, "find_reviews_for_head",
+                               return_value=[]), \
+             mock.patch.object(submit_review, "latest_findings_state",
+                               return_value=[]):
+            rc = _run_main(["--review-json", str(json_path)])
+
+        self.assertEqual(rc, 1, "geen review betekent een niet-schone uitkomst")
+        self.assertEqual([c.get("event") for c in calls], ["APPROVE", "COMMENT"],
+                         "eerst APPROVE, dan precies één COMMENT-terugval")
+
 
 if __name__ == "__main__":
     unittest.main()
