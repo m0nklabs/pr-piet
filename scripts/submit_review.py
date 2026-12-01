@@ -209,15 +209,23 @@ def _state_entry(issue: dict, state: str) -> dict:
     content = (issue.get("issue_content") or "").strip()
     if len(content) > _MAX_STATE_CONTENT:
         content = content[:_MAX_STATE_CONTENT].rstrip() + "…"
-    return {
+    raw_path = (issue.get("relevant_file") or "").strip()
+    clipped_path = _clip(raw_path, _MAX_STATE_PATH)
+    entry = {
         "id": _finding_key(issue),
         "state": state,
-        "path": _clip(issue.get("relevant_file") or "", _MAX_STATE_PATH),
+        "path": clipped_path,
         "start_line": _line_number(issue.get("start_line")),
         "end_line": _line_number(issue.get("end_line")),
         "header": _clip(issue.get("issue_header") or "", _MAX_STATE_HEADER),
         "content": content,
     }
+    if clipped_path != raw_path:
+        # Het pad is ingekort en matcht dus nooit meer met de echte bestandslijst
+        # van de PR. Zonder deze vlag zou de pr_paths-filter zo'n entry stil
+        # laten vallen (blocking bevinding op #12).
+        entry["path_truncated"] = True
+    return entry
 
 
 def parse_findings_state(body: str) -> list[dict]:
@@ -282,7 +290,13 @@ def build_findings_state(
         for entry in previous
         if entry.get("id") not in current_keys
         and entry.get("state") != "resolved"
-        and (not pr_paths or entry.get("path") in pr_paths)
+        # Een geclipt pad is niet te verifiëren tegen de bestandslijst; dan
+        # bewaren we de entry liever (met vlag) dan hem stil te verliezen.
+        and (
+            not pr_paths
+            or entry.get("path_truncated")
+            or entry.get("path") in pr_paths
+        )
     ]
     return (current + resolved)[:_MAX_STATE_FINDINGS]
 
@@ -1263,9 +1277,18 @@ def main() -> int:
             marker = findings_state_marker(state)
             if marker:
                 body = body.rstrip() + "\n\n" + marker
+                persisted = marker.count('"state":"active"') + marker.count('"state":"resolved"')
                 print(
-                    f"(finding-state: {sum(1 for f in state if f['state'] == 'active')} active, "
-                    f"{sum(1 for f in state if f['state'] == 'resolved')} resolved)",
+                    f"(finding-state: {len(state)} verzameld, {persisted} opgeslagen, "
+                    f"marker {len(marker)} tekens)",
+                    file=sys.stderr,
+                )
+            elif state:
+                # Niet stil: de state past niet binnen de marker-grens en wordt
+                # daarom NIET opgeslagen. Dat mag zichtbaar zijn in de log.
+                print(
+                    f"::warning::finding-state niet opgeslagen: {len(state)} bevindingen "
+                    f"passen niet binnen de marker-grens van {_MAX_STATE_MARKER} tekens",
                     file=sys.stderr,
                 )
         except Exception as error:  # noqa: BLE001 - state is een extraatje, nooit fataal

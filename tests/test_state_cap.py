@@ -71,6 +71,35 @@ class TestStateCap(unittest.TestCase):
         self.assertIsNone(entry["end_line"])
         self.assertLessEqual(len(submit_review.findings_state_marker([entry])), 500)
 
+    def test_clipped_path_is_never_dropped_by_the_path_filter(self):
+        """De pr_paths-filter vergelijkt met de échte bestandslijst. Een geclipt
+        pad matcht daar nooit mee; zonder de vlag zou zo'n entry stil verdwijnen
+        (blocking bevinding op #12)."""
+        long_path = "d" * 400 + "/x.py"
+        issue = {
+            "relevant_file": long_path,
+            "issue_header": "[backlog] t",
+            "issue_content": "c",
+        }
+        entry = submit_review._state_entry(issue, "active")
+        self.assertTrue(entry.get("path_truncated"))
+        state = submit_review.build_findings_state(
+            [], [entry], pr_paths={long_path}
+        )
+        self.assertTrue(
+            any(e.get("path_truncated") for e in state),
+            "een geclipt pad mag de entry niet laten vallen",
+        )
+
+    def test_entry_that_cannot_fit_yields_no_marker(self):
+        """De 'laatste entry'-uitzondering is weg: past hij niet, dan geen state.
+        Nooit een marker die GitHub's bodylimiet laat klappen."""
+        impossible = {
+            "id": "x", "state": "active", "path": "p",
+            "start_line": 1, "end_line": 2, "header": "h", "content": "z" * 40000,
+        }
+        self.assertEqual(submit_review.findings_state_marker([impossible]), "")
+
     def test_short_keys_stay_backwards_compatible(self):
         """Bestaande markers moeten herkend blijven: korte keys veranderen niet."""
         issue = {"relevant_file": "x/y.py", "issue_header": "[backlog] t"}
