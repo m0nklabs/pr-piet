@@ -159,23 +159,16 @@ _MAX_STATE_FINDINGS = 20
 _MAX_STATE_CONTENT = 2000
 # Harde grens op de hele state-marker (zie findings_state_marker).
 _MAX_STATE_MARKER = 30000
-# Ook path/header zijn modeloutput en dus onbegrensd. Zonder deze clips kan één
-# bevinding met een reusachtige header de marker-cap omzeilen: de trimmer stopt
-# bij één entry, en die werd ongecontroleerd teruggegeven (blocking bevinding op
-# pr-piet #12: een 70k-header gaf een marker van 140k, boven GitHubs 65.536).
-_MAX_STATE_PATH = 300
-_MAX_STATE_HEADER = 200
+# GitHub weigert een review-body boven 65.536 tekens. De marker deelt die ruimte
+# met de gerenderde body, dus de effectieve grens is wat er nog over is
+# (blocking bevinding op pr-piet #12: 8 x 5000 tekens gaf 69.948).
+GITHUB_BODY_LIMIT = 65536
+_BODY_HEADROOM = 500
 # Bovengrens voor een kale identiteit ('path::header'); daarboven komt er een
-# hash bij in plaats van de key in te korten.
+# hash bij in plaats van de key in te korten. Path en header worden NIET
+# geclipt: de identiteit moet op de echte waarden werken (en de marker als
+# geheel wordt apart begrensd, zie findings_state_marker).
 _MAX_STATE_KEY = 400
-
-
-def _clip(value: str, maximum: int) -> str:
-    """Kort modeloutput in tot een vaste lengte, met zichtbaar weglatingsteken."""
-    value = (value or "").strip()
-    if len(value) > maximum:
-        return value[:maximum].rstrip() + "…"
-    return value
 
 
 def _line_number(value) -> int | None:
@@ -314,7 +307,7 @@ def build_findings_state(
     return (current + resolved)[:_MAX_STATE_FINDINGS]
 
 
-def findings_state_marker(findings: list[dict]) -> str:
+def findings_state_marker(findings: list[dict], max_len: int = _MAX_STATE_MARKER) -> str:
     """HTML-comment met de state; onzichtbaar in de gerenderde review.
 
     GitHub weigert een review-body boven 65.536 tekens, en een review die niet
@@ -331,13 +324,14 @@ def findings_state_marker(findings: list[dict]) -> str:
         return ""
     # Van achteren inkorten: normaal zijn dat de resolved-entries (actief staat
     # vooraan), maar bij een te grote actieve set gaat er ook actief af.
+    limit = max(0, min(max_len, _MAX_STATE_MARKER))
     trimmed = list(findings)
     while trimmed:
         payload = json.dumps(
             {"findings": trimmed}, ensure_ascii=False, separators=(",", ":")
         )
         marker = f"<!-- {FINDINGS_STATE_MARKER} {payload} -->"
-        if len(marker) <= _MAX_STATE_MARKER:
+        if len(marker) <= limit:
             return marker
         trimmed = trimmed[:-1]
     # Zelfs één entry past niet: dan liever géén state dan een review die
@@ -1287,7 +1281,9 @@ def main() -> int:
                 previous_state,
                 pr_paths,
             )
-            marker = findings_state_marker(state)
+            # Deel de bodyruimte: de marker mag alleen wat er nog over is.
+            budget = GITHUB_BODY_LIMIT - len(body) - _BODY_HEADROOM
+            marker = findings_state_marker(state, max_len=budget)
             if marker:
                 body = body.rstrip() + "\n\n" + marker
                 persisted = marker.count('"state":"active"') + marker.count('"state":"resolved"')
@@ -1301,7 +1297,7 @@ def main() -> int:
                 # daarom NIET opgeslagen. Dat mag zichtbaar zijn in de log.
                 print(
                     f"::warning::finding-state niet opgeslagen: {len(state)} bevindingen "
-                    f"passen niet binnen de marker-grens van {_MAX_STATE_MARKER} tekens",
+                    f"passen niet binnen de resterende bodyruimte ({budget} tekens)",
                     file=sys.stderr,
                 )
         except Exception as error:  # noqa: BLE001 - state is een extraatje, nooit fataal

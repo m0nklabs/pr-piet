@@ -128,6 +128,29 @@ class TestStateCap(unittest.TestCase):
         self.assertEqual(state[0]["state"], "active")
         self.assertIn("#", state[0]["id"], "de nieuwe id is de gehashte vorm")
 
+    def test_marker_shares_the_github_body_budget(self):
+        """De marker deelt 65.536 tekens met de gerenderde body. Zonder budget
+        gaf 8 x 5000 tekens een body+marker van 69.948 -> GitHub weigert de
+        review (blocking bevinding 'Body overflow' op #12)."""
+        findings = [
+            {
+                "id": f"f{i}.py::[backlog] t{i}", "state": "active", "path": f"f{i}.py",
+                "start_line": 1, "end_line": 2, "header": f"[backlog] t{i}",
+                "content": "z" * 5000,
+            }
+            for i in range(8)
+        ]
+        raw_body = "x" * 40000
+        budget = submit_review.GITHUB_BODY_LIMIT - len(raw_body) - submit_review._BODY_HEADROOM
+        marker = submit_review.findings_state_marker(findings, max_len=budget)
+        self.assertLessEqual(
+            len(raw_body) + len(marker), submit_review.GITHUB_BODY_LIMIT,
+            "body + marker moet onder GitHubs limiet blijven",
+        )
+        # En zonder budget zou het wél misgaan: dat is de regressie die dit dekt.
+        unbounded = submit_review.findings_state_marker(findings)
+        self.assertGreater(len(raw_body) + len(unbounded), submit_review.GITHUB_BODY_LIMIT)
+
     def test_entry_that_cannot_fit_yields_no_marker(self):
         """De 'laatste entry'-uitzondering is weg: past hij niet, dan geen state.
         Nooit een marker die GitHub's bodylimiet laat klappen."""
