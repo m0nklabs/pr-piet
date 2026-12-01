@@ -33,6 +33,29 @@ class TestStateCap(unittest.TestCase):
         self.assertEqual(len(entry["content"]), 1500)
         self.assertFalse(entry["content"].endswith("…"))
 
+    def test_marker_never_exceeds_the_hard_limit(self):
+        """GitHub weigert een review-body boven 65.536 tekens; een review die
+        niet geplaatst kan worden is de faalmodus die we net hebben weggehaald.
+        De marker moet dus altijd binnen de eigen grens blijven."""
+        import json
+        findings = [
+            {
+                "id": f"f{i}.py::[backlog] t{i}",
+                "state": "active",
+                "path": f"f{i}.py",
+                "start_line": 1,
+                "end_line": 2,
+                "header": f"[backlog] t{i}",
+                "content": "z" * 1999,
+            }
+            for i in range(20)
+        ]
+        marker = submit_review.findings_state_marker(findings)
+        self.assertLessEqual(len(marker), submit_review._MAX_STATE_MARKER)
+        payload = marker.split("pr-piet-findings:v1 ", 1)[1].rsplit(" -->", 1)[0]
+        trimmed = json.loads(payload)["findings"]
+        self.assertGreaterEqual(len(trimmed), 1, "er moet minstens één bevinding overblijven")
+
     def test_content_above_the_cap_is_clipped_with_marker(self):
         content = "y" * 5000
         entry = submit_review._state_entry(

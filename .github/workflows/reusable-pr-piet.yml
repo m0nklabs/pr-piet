@@ -918,9 +918,12 @@ jobs:
               3) reason="het model leverde geen bruikbare second opinion op (lege of afgekapte output)" ;;
               *) reason="de second opinion kon niet bij GitHub geplaatst worden (API-fout; zie de job-log)" ;;
             esac
+            # Suffix meteen in de variabele: anders gaat de statuscomment met
+            # "(tier 2)" en de doorgesluisde reden zonder (bevinding op #12).
+            reason="$reason (tier 2)"
             python3 pr-piet/scripts/upsert_status_comment.py \
               --pr-number "${{ inputs.pr_number }}" \
-              --state failed --detail "$reason (tier 2)" || true
+              --state failed --detail "$reason" || true
             gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${{ inputs.pr_number }}/comments" \
               -f body="$(printf '%s\n'                 '<!-- pr-piet-failure:v1 -->'                 '**PR-Piet kon de second opinion niet plaatsen.**'                 ''                 "- Reden: ${reason}"                 "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"                 ''                 '_Dit is een fout van de reviewer, niet een oordeel over de PR._')" >/dev/null 2>&1 || true
             {

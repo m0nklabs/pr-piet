@@ -156,6 +156,8 @@ _FINDINGS_STATE_RE = re.compile(
 )
 _MAX_STATE_FINDINGS = 20
 _MAX_STATE_CONTENT = 2000
+# Harde grens op de hele state-marker (zie findings_state_marker).
+_MAX_STATE_MARKER = 30000
 
 
 def _finding_key(issue: dict) -> str:
@@ -248,11 +250,27 @@ def build_findings_state(
 
 
 def findings_state_marker(findings: list[dict]) -> str:
-    """HTML-comment met de state; onzichtbaar in de gerenderde review."""
+    """HTML-comment met de state; onzichtbaar in de gerenderde review.
+
+    GitHub weigert een review-body boven 65.536 tekens, en een review die niet
+    geplaatst kan worden is precies de faalmodus die we niet willen. Daarom
+    een harde grens op het marker-payload: past hij niet, dan vallen de oudste
+    (resolved) entries af tot hij wel past. Bevindingen zijn met 2000 tekens
+    per stuk fors, dus dit is geen theoretisch scenario.
+    """
     if not findings:
         return ""
-    payload = json.dumps({"findings": findings}, ensure_ascii=False, separators=(",", ":"))
-    return f"<!-- {FINDINGS_STATE_MARKER} {payload} -->"
+    # Oudste eerst weg: resolved-entries staan achteraan, maar de lijst is al
+    # op relevantie geordend (actief eerst), dus van achteren inkorten is goed.
+    trimmed = list(findings)
+    while True:
+        payload = json.dumps(
+            {"findings": trimmed}, ensure_ascii=False, separators=(",", ":")
+        )
+        marker = f"<!-- {FINDINGS_STATE_MARKER} {payload} -->"
+        if len(marker) <= _MAX_STATE_MARKER or len(trimmed) <= 1:
+            return marker
+        trimmed = trimmed[:-1]
 
 
 def already_reviewed(repo: str, pr_number: str, token: str, commit_sha: str) -> bool:
