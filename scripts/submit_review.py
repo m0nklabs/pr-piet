@@ -158,12 +158,26 @@ _MAX_STATE_FINDINGS = 20
 _MAX_STATE_CONTENT = 2000
 # Harde grens op de hele state-marker (zie findings_state_marker).
 _MAX_STATE_MARKER = 30000
+# Ook path/header zijn modeloutput en dus onbegrensd. Zonder deze clips kan één
+# bevinding met een reusachtige header de marker-cap omzeilen: de trimmer stopt
+# bij één entry, en die werd ongecontroleerd teruggegeven (blocking bevinding op
+# pr-piet #12: een 70k-header gaf een marker van 140k, boven GitHubs 65.536).
+_MAX_STATE_PATH = 300
+_MAX_STATE_HEADER = 200
+
+
+def _clip(value: str, maximum: int) -> str:
+    """Kort modeloutput in tot een vaste lengte, met zichtbaar weglatingsteken."""
+    value = (value or "").strip()
+    if len(value) > maximum:
+        return value[:maximum].rstrip() + "…"
+    return value
 
 
 def _finding_key(issue: dict) -> str:
     """Stabiele identiteit: bestand + header (regels verschuiven per commit)."""
-    path = (issue.get("relevant_file") or "").strip()
-    header = (issue.get("issue_header") or "").strip()
+    path = _clip(issue.get("relevant_file") or "", _MAX_STATE_PATH)
+    header = _clip(issue.get("issue_header") or "", _MAX_STATE_HEADER)
     return f"{path}::{header}"
 
 
@@ -174,10 +188,10 @@ def _state_entry(issue: dict, state: str) -> dict:
     return {
         "id": _finding_key(issue),
         "state": state,
-        "path": (issue.get("relevant_file") or "").strip(),
+        "path": _clip(issue.get("relevant_file") or "", _MAX_STATE_PATH),
         "start_line": issue.get("start_line"),
         "end_line": issue.get("end_line"),
-        "header": (issue.get("issue_header") or "").strip(),
+        "header": _clip(issue.get("issue_header") or "", _MAX_STATE_HEADER),
         "content": content,
     }
 

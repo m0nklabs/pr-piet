@@ -59,6 +59,22 @@ class TestStateCap(unittest.TestCase):
         # bewaarde id's zijn een prefix van de input — niet de nieuwste.
         self.assertEqual([e["id"] for e in trimmed], [f["id"] for f in findings[: len(trimmed)]])
 
+    def test_single_huge_entry_cannot_bypass_the_marker_cap(self):
+        """De trimmer stopt bij één entry; zonder clips op path/header leverde
+        die escape een marker van 140k op (blocking bevinding op #12)."""
+        big = {
+            "relevant_file": "a" * 600,
+            "issue_header": "[verified-bug] " + "h" * 70000,
+            "issue_content": "c" * 9999,
+        }
+        entry = submit_review._state_entry(big, "active")
+        self.assertLessEqual(len(entry["path"]), submit_review._MAX_STATE_PATH + 1)
+        self.assertLessEqual(len(entry["header"]), submit_review._MAX_STATE_HEADER + 1)
+        self.assertEqual(entry["id"].count("::"), 1, "de key blijft path::header")
+        marker = submit_review.findings_state_marker([entry])
+        self.assertLessEqual(len(marker), submit_review._MAX_STATE_MARKER,
+                             "één entry mag de cap niet omzeilen")
+
     def test_content_above_the_cap_is_clipped_with_marker(self):
         content = "y" * 5000
         entry = submit_review._state_entry(
