@@ -1228,6 +1228,32 @@ def main() -> int:
         # Bij 422 (bv. een inline-locatie niet in de diff) retry zonder
         # comments — de samenvatting blijft dan als formele review staan.
         print(f"review met inline comments mislukt: {exc}", file=sys.stderr)
+        # Aparte faalroute: het workflow-token mag in sommige repos geen
+        # APPROVE geven ("GitHub Actions is not permitted to approve pull
+        # requests"). Zonder terugval zou zo'n run GELIJK eindigen zonder
+        # enige review, terwijl de status-thread "no findings" meldt. Dan
+        # liever een COMMENT: de review bestaat, alleen het verdict is zwakker.
+        if event == "APPROVE" and "not permitted to approve" in str(exc):
+            print(
+                "::warning::APPROVE geweigerd door GitHub (workflow-token mag niet "
+                "goedkeuren); teruggevallen op COMMENT. Zet in de repo "
+                "'Allow GitHub Actions to create and approve pull requests' aan "
+                "om de APPROVE-regel te laten werken.",
+                file=sys.stderr,
+            )
+            try:
+                result = _request(
+                    "POST",
+                    f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews",
+                    token,
+                    {"event": "COMMENT", "commit_id": commit_sha or None, "body": body},
+                )
+                print(result.get("html_url", "(geen url)"))
+                print("(APPROVE geweigerd; als COMMENT gepost)", file=sys.stderr)
+                return 0
+            except RuntimeError as exc_approve:  # noqa: BLE001
+                print(f"terugval op COMMENT mislukte ook: {exc_approve}", file=sys.stderr)
+                return 1
         if comments and body:
             try:
                 result = _request(
