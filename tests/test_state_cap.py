@@ -71,6 +71,48 @@ class TestStateCap(unittest.TestCase):
         self.assertIsNone(entry["end_line"])
         self.assertLessEqual(len(submit_review.findings_state_marker([entry])), 500)
 
+    def test_id_is_stable_across_the_stored_form(self):
+        """De hash moet over WAT WE OPSLAAN gaan, niet over de ruwe invoer.
+        Anders levert opnieuw aanbieden van de bewaarde (geclipte) velden een
+        ander id op en verschijnt dezelfde bevinding alsnog dubbel — blocking
+        bevinding 'Identity drift' op #12."""
+        raw = {
+            "relevant_file": "a" * 400 + "/x.py",
+            "issue_header": "[verified-bug] " + "h" * 5000,
+            "issue_content": "c",
+        }
+        first = submit_review._state_entry(raw, "active")
+        replayed = submit_review._state_entry(
+            {
+                "relevant_file": first["path"],
+                "issue_header": first["header"],
+                "issue_content": "c",
+            },
+            "active",
+        )
+        self.assertEqual(first["id"], replayed["id"], "round-trip moet hetzelfde id geven")
+        state = submit_review.build_findings_state(
+            [{"relevant_file": first["path"], "issue_header": first["header"],
+              "issue_content": "c"}],
+            [first],
+            pr_paths=None,
+        )
+        self.assertEqual(len(state), 1, "geen dubbele entry bij her-invoer")
+        self.assertEqual(state[0]["state"], "active")
+
+    def test_short_keys_stay_unhashed_but_identities_are_not_clipped(self):
+        """Korte keys blijven kaal (achterwaarts compatibel) en de identiteit
+        wordt niet ingekort: pad en header staan er volledig in."""
+        short = {"relevant_file": "a" * 100, "issue_header": "h" * 100}
+        self.assertNotIn("#", submit_review._finding_key(short))
+        entry = submit_review._state_entry(
+            {"relevant_file": "p" * 250, "issue_header": "+" * 199,
+             "issue_content": "c"},
+            "active",
+        )
+        self.assertEqual(entry["path"], "p" * 250, "pad wordt niet meer geclipt")
+        self.assertEqual(entry["header"], "+" * 199, "header wordt niet meer geclipt")
+
     def test_legacy_id_does_not_duplicate_a_finding(self):
         """Markers van vóór de hash-invoering bewaren de kale 'path::header'.
         Zonder die vorm als match te tellen verschijnt een bevinding één ronde
@@ -85,26 +127,6 @@ class TestStateCap(unittest.TestCase):
         self.assertEqual(len(state), 1, "geen dubbele entry na de id-formaatwissel")
         self.assertEqual(state[0]["state"], "active")
         self.assertIn("#", state[0]["id"], "de nieuwe id is de gehashte vorm")
-
-    def test_clipped_path_is_never_dropped_by_the_path_filter(self):
-        """De pr_paths-filter vergelijkt met de échte bestandslijst. Een geclipt
-        pad matcht daar nooit mee; zonder de vlag zou zo'n entry stil verdwijnen
-        (blocking bevinding op #12)."""
-        long_path = "d" * 400 + "/x.py"
-        issue = {
-            "relevant_file": long_path,
-            "issue_header": "[backlog] t",
-            "issue_content": "c",
-        }
-        entry = submit_review._state_entry(issue, "active")
-        self.assertTrue(entry.get("path_truncated"))
-        state = submit_review.build_findings_state(
-            [], [entry], pr_paths={long_path}
-        )
-        self.assertTrue(
-            any(e.get("path_truncated") for e in state),
-            "een geclipt pad mag de entry niet laten vallen",
-        )
 
     def test_entry_that_cannot_fit_yields_no_marker(self):
         """De 'laatste entry'-uitzondering is weg: past hij niet, dan geen state.
@@ -123,7 +145,8 @@ class TestStateCap(unittest.TestCase):
     def test_overlong_header_gets_a_bounded_unique_key(self):
         issue = {"relevant_file": "a.py", "issue_header": "[verified-bug] " + "h" * 5000}
         key = submit_review._finding_key(issue)
-        self.assertLessEqual(len(key), submit_review._MAX_STATE_HEADER + 40)
+        self.assertLessEqual(len(key), 60, "een lange key wordt begrensd")
+        self.assertIn("#", key, "en herkenbaar gehasht")
         other = dict(issue, issue_header="[verified-bug] " + "h" * 5001)
         self.assertNotEqual(key, submit_review._finding_key(other),
                             "twee lange headers mogen niet op dezelfde key vallen")
@@ -137,12 +160,13 @@ class TestStateCap(unittest.TestCase):
             "issue_content": "c" * 9999,
         }
         entry = submit_review._state_entry(big, "active")
-        self.assertLessEqual(len(entry["path"]), submit_review._MAX_STATE_PATH + 1)
-        self.assertLessEqual(len(entry["header"]), submit_review._MAX_STATE_HEADER + 1)
-        self.assertEqual(entry["id"].count("::"), 1, "de key blijft path::header")
+        self.assertLessEqual(len(entry["id"]), 60, "de identiteit wordt begrensd")
         marker = submit_review.findings_state_marker([entry])
-        self.assertLessEqual(len(marker), submit_review._MAX_STATE_MARKER,
-                             "één entry mag de cap niet omzeilen")
+        # De entry zelf is bewust NIET geclipt (identiteit en padfilter moeten op
+        # de echte waarde werken); past hij niet, dan is er geen marker — nooit
+        # een te grote.
+        self.assertLessEqual(len(marker), submit_review._MAX_STATE_MARKER)
+        self.assertEqual(marker, "", "een onmogelijk grote entry levert geen state op")
 
     def test_content_above_the_cap_is_clipped_with_marker(self):
         content = "y" * 5000

@@ -165,6 +165,9 @@ _MAX_STATE_MARKER = 30000
 # pr-piet #12: een 70k-header gaf een marker van 140k, boven GitHubs 65.536).
 _MAX_STATE_PATH = 300
 _MAX_STATE_HEADER = 200
+# Bovengrens voor een kale identiteit ('path::header'); daarboven komt er een
+# hash bij in plaats van de key in te korten.
+_MAX_STATE_KEY = 400
 
 
 def _clip(value: str, maximum: int) -> str:
@@ -199,32 +202,33 @@ def _finding_key(issue: dict) -> str:
     path = (issue.get("relevant_file") or "").strip()
     header = (issue.get("issue_header") or "").strip()
     key = f"{path}::{header}"
-    if len(path) > _MAX_STATE_PATH or len(header) > _MAX_STATE_HEADER:
-        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
-        return f"{_clip(path, _MAX_STATE_PATH)}::{_clip(header, _MAX_STATE_HEADER)}#{digest}"
-    return key
+    # De identiteit wordt NIET geclipt: dat gaf twee problemen tegelijk —
+    # her-invoer van bewaarde velden leverde een ander id op (dubbele entry,
+    # 'Identity drift') en twee headers die pas ná de clipgrens verschilden
+    # botsten ('Cap bypass'). Alleen bij een lange key komt er een hash bij, en
+    # die gaat over de RUWE key, zodat hij reproduceerbaar is uit wat we opslaan.
+    if len(key) <= _MAX_STATE_KEY:
+        return key
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+    return f"{key[:40]}…#{digest}"
 
 
 def _state_entry(issue: dict, state: str) -> dict:
     content = (issue.get("issue_content") or "").strip()
     if len(content) > _MAX_STATE_CONTENT:
         content = content[:_MAX_STATE_CONTENT].rstrip() + "…"
-    raw_path = (issue.get("relevant_file") or "").strip()
-    clipped_path = _clip(raw_path, _MAX_STATE_PATH)
     entry = {
         "id": _finding_key(issue),
         "state": state,
-        "path": clipped_path,
+        # Ruwe waarden: de identiteit en de pr_paths-filter moeten op het echte
+        # pad werken. De totale marker wordt apart begrensd (zie
+        # findings_state_marker), dus dit kan de bodylimiet niet laten klappen.
+        "path": (issue.get("relevant_file") or "").strip(),
         "start_line": _line_number(issue.get("start_line")),
         "end_line": _line_number(issue.get("end_line")),
-        "header": _clip(issue.get("issue_header") or "", _MAX_STATE_HEADER),
+        "header": (issue.get("issue_header") or "").strip(),
         "content": content,
     }
-    if clipped_path != raw_path:
-        # Het pad is ingekort en matcht dus nooit meer met de echte bestandslijst
-        # van de PR. Zonder deze vlag zou de pr_paths-filter zo'n entry stil
-        # laten vallen (blocking bevinding op #12).
-        entry["path_truncated"] = True
     return entry
 
 
@@ -299,8 +303,8 @@ def build_findings_state(
         for entry in previous
         if entry.get("id") not in current_keys
         and entry.get("state") != "resolved"
-        # Een geclipt pad is niet te verifiëren tegen de bestandslijst; dan
-        # bewaren we de entry liever (met vlag) dan hem stil te verliezen.
+        # Oudere markers kunnen nog een geclipt pad met vlag bevatten; die
+        # bewaren we liever dan hem stil te verliezen.
         and (
             not pr_paths
             or entry.get("path_truncated")
