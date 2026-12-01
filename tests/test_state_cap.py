@@ -1,0 +1,47 @@
+"""Unit-tests voor de cap op de persistente bevindingen-state.
+
+Aanleiding: bij elke her-review herhaalt de prompt een eerdere bevinding
+"word for word". Stond de opgeslagen tekst afgekapt op 400 tekens, dan werd die
+afgekapte tekst dus elke ronde opnieuw gepost — inclusief de afgekapte staart,
+waardoor de bruikbare uitleg verloren ging (gezien op oelala #292, 2026-11-29).
+Operator-besluit 2026-12-01: cap naar 2000.
+
+Run: python3 -m unittest tests.test_state_cap -v
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import submit_review  # noqa: E402
+
+
+class TestStateCap(unittest.TestCase):
+    def test_cap_is_2000(self):
+        self.assertEqual(submit_review._MAX_STATE_CONTENT, 2000)
+
+    def test_content_below_the_cap_is_not_clipped(self):
+        content = "x" * 1500
+        entry = submit_review._state_entry(
+            {"relevant_file": "a.py", "issue_header": "[backlog] t", "issue_content": content},
+            "active",
+        )
+        self.assertEqual(len(entry["content"]), 1500)
+        self.assertFalse(entry["content"].endswith("…"))
+
+    def test_content_above_the_cap_is_clipped_with_marker(self):
+        content = "y" * 5000
+        entry = submit_review._state_entry(
+            {"relevant_file": "a.py", "issue_header": "[backlog] t", "issue_content": content},
+            "active",
+        )
+        self.assertEqual(len(entry["content"]), 2001, "2000 tekens + het weglatingsteken")
+        self.assertTrue(entry["content"].endswith("…"))
+
+
+if __name__ == "__main__":
+    unittest.main()

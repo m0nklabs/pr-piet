@@ -585,8 +585,23 @@ jobs:
           # GitHub API-fout op inline comments) blijven niet-fataal, zoals
           # voorheen (submit_review degradeert daar zelf naar review-zonder-
           # comments).
-          if [ "$rc" -eq 3 ]; then
-            echo "::error::PR-Piet: geen verse review (lege model-output); zie stderr"
+          # Operator-besluit 2026-12-01: een run die GEEN review kon posten is
+          # nooit stil. De aanvrager moet op de PR kunnen lezen WAAROM, zodat
+          # hij het bij de beheerder kan neerleggen in plaats van te wachten.
+          if [ "$rc" -ne 0 ]; then
+            case "$rc" in
+              2) reason="de workflow kon niet inloggen bij GitHub (GITHUB_TOKEN of GITHUB_REPOSITORY ontbreekt)" ;;
+              3) reason="het model leverde geen bruikbare review op (lege of afgekapte output)" ;;
+              *) reason="de review kon niet bij GitHub geplaatst worden (API-fout; zie de job-log)" ;;
+            esac
+            python3 pr-piet/scripts/upsert_status_comment.py \
+              --pr-number "${{ inputs.pr_number }}" \
+              --state failed --detail "$reason" || true
+            # Een edit van de statuscomment notificeert niet; daarom één losse
+            # melding met de reden en de run-link.
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${{ inputs.pr_number }}/comments" \
+              -f body="$(printf '%s\n'                 '<!-- pr-piet-failure:v1 -->'                 '**PR-Piet kon geen review plaatsen.**'                 ''                 "- Reden: ${reason}"                 "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"                 ''                 '_Dit is een fout van de reviewer, niet een oordeel over de PR._')" >/dev/null 2>&1 || true
+            echo "::error::PR-Piet: geen review gepost (rc=$rc) — $reason"
             exit 1
           fi
           exit 0
@@ -882,8 +897,18 @@ jobs:
           rm -f "$out_path" "$err_path"
           if [ -n "${json_path:-}" ]; then rm -f "$json_path"; fi
           # Harde regel 2: lege/afgekapte model-output = rode run (exit 3).
-          if [ "$rc" -eq 3 ]; then
-            echo "::error::PR-Piet tier 2: geen verse review (lege model-output); zie stderr"
+          if [ "$rc" -ne 0 ]; then
+            case "$rc" in
+              2) reason="de workflow kon niet inloggen bij GitHub (GITHUB_TOKEN of GITHUB_REPOSITORY ontbreekt)" ;;
+              3) reason="het model leverde geen bruikbare second opinion op (lege of afgekapte output)" ;;
+              *) reason="de second opinion kon niet bij GitHub geplaatst worden (API-fout; zie de job-log)" ;;
+            esac
+            python3 pr-piet/scripts/upsert_status_comment.py \
+              --pr-number "${{ inputs.pr_number }}" \
+              --state failed --detail "$reason (tier 2)" || true
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${{ inputs.pr_number }}/comments" \
+              -f body="$(printf '%s\n'                 '<!-- pr-piet-failure:v1 -->'                 '**PR-Piet kon de second opinion niet plaatsen.**'                 ''                 "- Reden: ${reason}"                 "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"                 ''                 '_Dit is een fout van de reviewer, niet een oordeel over de PR._')" >/dev/null 2>&1 || true
+            echo "::error::PR-Piet tier 2: geen review gepost (rc=$rc) — $reason"
             exit 1
           fi
           exit 0

@@ -62,14 +62,22 @@ def render_status(state: str, head: str, detail: str = "") -> str:
         )
     elif state == "failed":
         headline = "**PR-Piet — review failed**"
-        tail = "No review was posted; see the workflow run for the error."
+        # De concrete reden hoort IN de body: "zie de workflow-run" is geen
+        # antwoord voor wie de review aanvroeg (operator-besluit 2026-12-01).
+        tail = (
+            f"No review was posted. Reason: {detail}"
+            if detail
+            else "No review was posted; see the workflow run for the error."
+        )
     else:
         headline = "**PR-Piet — findings**"
         tail = "See the review with inline suggestions under Reviews."
+    # Bij 'failed' staat de reden al in de tail; niet ook nog in de head-regel.
+    head_extra = "" if state == "failed" else extra
     return (
         f"{STATUS_MARKER}\n"
         f"{headline}\n\n"
-        f"Head: {head_ref}{extra}\n\n"
+        f"Head: {head_ref}{head_extra}\n\n"
         f"{tail}\n\n"
         f"_This comment is updated on every review._"
     )

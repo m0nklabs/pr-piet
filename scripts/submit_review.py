@@ -155,7 +155,7 @@ _FINDINGS_STATE_RE = re.compile(
     r"<!--\s*" + FINDINGS_STATE_MARKER + r"\s*(\{.*?\})\s*-->", re.DOTALL
 )
 _MAX_STATE_FINDINGS = 20
-_MAX_STATE_CONTENT = 400
+_MAX_STATE_CONTENT = 2000
 
 
 def _finding_key(issue: dict) -> str:

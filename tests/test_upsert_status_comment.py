@@ -55,6 +55,25 @@ class TestRenderStatus(unittest.TestCase):
         self.assertIn("review failed", body)
         self.assertIn("No review was posted", body)
 
+    def test_failed_state_carries_the_reason(self):
+        """Operator-besluit 2026-12-01: 'zie de workflow-run' is geen antwoord.
+
+        Wie een review aanvroeg moet op de PR zelf kunnen lezen WAAROM er geen
+        review kwam, zodat hij het probleem kan doorgeven in plaats van te
+        wachten op iets dat nooit komt.
+        """
+        reason = "het model leverde geen bruikbare review op (lege of afgekapte output)"
+        body = render_status("failed", HEAD, reason)
+        self.assertIn(STATUS_MARKER, body)
+        self.assertIn("review failed", body)
+        self.assertIn(reason, body, "de concrete reden hoort in de body")
+        self.assertNotIn(
+            "see the workflow run for the error", body,
+            "de generieke verwijzing mag niet meer als enige uitleg staan",
+        )
+        # De reden staat één keer (in de tail), niet ook nog in de head-regel.
+        self.assertEqual(body.count(reason), 1)
+
     def test_body_never_matches_sweep_delete_filter(self):
         """Kritiek: de opschoon-step verwijdert comments die op
         'PR Reviewer Guide' of '[Persistent review]' matchen — de
