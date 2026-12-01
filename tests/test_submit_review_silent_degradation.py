@@ -123,8 +123,11 @@ class TestSilentDegradationFailsClosed(unittest.TestCase):
     def test_approve_and_comment_both_refused_returns_rc1(self):
         """Mislukt óók de COMMENT-terugval, dan is er nog steeds geen review.
 
-        Dat mag geen groene run zijn: rc 1 maakt de stap rood (zij het niet
-        hard-fataal zoals rc 3). Zonder deze test was dat pad onbewaakt.
+        rc 1 betekent: er is géén review gepost. Let op — de workflow vertaalt
+        rc 1 op dit moment NIET naar een rode run (alleen rc 3 doet dat, zie
+        reusable-pr-piet.yml), dus dit pad eindigt groen zonder review. Deze
+        test legt de code-contract vast; het rood maken van rc 1 is een
+        aparte, org-brede beslissing.
         """
         json_path = Path(__file__).resolve().parents[1] / ".scratch" / "test_review_clean2.json"
         json_path.parent.mkdir(exist_ok=True)
