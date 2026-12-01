@@ -285,6 +285,15 @@ def build_findings_state(
     """
     current = [_state_entry(i, "active") for i in current_issues if isinstance(i, dict)]
     current_keys = {entry["id"] for entry in current}
+    # Markers van vóór de hash-invoering bewaren de kale 'path::header' (met het
+    # volledige pad en de volledige header). Reken die vorm ook als match, anders
+    # verschijnt een bevinding één ronde dubbel: active met de nieuwe id plus
+    # resolved met de oude (blocking bevinding op #12).
+    current_keys |= {
+        f"{(i.get('relevant_file') or '').strip()}::{(i.get('issue_header') or '').strip()}"
+        for i in current_issues
+        if isinstance(i, dict)
+    }
     resolved = [
         {**entry, "state": "resolved"}
         for entry in previous

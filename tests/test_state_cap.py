@@ -71,6 +71,21 @@ class TestStateCap(unittest.TestCase):
         self.assertIsNone(entry["end_line"])
         self.assertLessEqual(len(submit_review.findings_state_marker([entry])), 500)
 
+    def test_legacy_id_does_not_duplicate_a_finding(self):
+        """Markers van vóór de hash-invoering bewaren de kale 'path::header'.
+        Zonder die vorm als match te tellen verschijnt een bevinding één ronde
+        dubbel: active (nieuwe id) + resolved (oude id) — blocking bevinding #12."""
+        long_header = "[verified-bug] " + "h" * 5000
+        issue = {"relevant_file": "a.py", "issue_header": long_header, "issue_content": "nieuw"}
+        legacy = {
+            "id": f"a.py::{long_header}", "state": "active", "path": "a.py",
+            "header": long_header, "content": "oud",
+        }
+        state = submit_review.build_findings_state([issue], [legacy], pr_paths=None)
+        self.assertEqual(len(state), 1, "geen dubbele entry na de id-formaatwissel")
+        self.assertEqual(state[0]["state"], "active")
+        self.assertIn("#", state[0]["id"], "de nieuwe id is de gehashte vorm")
+
     def test_clipped_path_is_never_dropped_by_the_path_filter(self):
         """De pr_paths-filter vergelijkt met de échte bestandslijst. Een geclipt
         pad matcht daar nooit mee; zonder de vlag zou zo'n entry stil verdwijnen
