@@ -581,10 +581,10 @@ jobs:
           # Harde regel 2: een model-/gateway-fout (geen verse review-JSON en
           # geen verse review-comment => lege/afgekapte model-output) moet een
           # RODE workflow zijn, géén stille fallback van een verouderde review
-          # (submit_review.py return 3). Overige exit-codes (bv. 1/2: een
-          # GitHub API-fout op inline comments) blijven niet-fataal, zoals
-          # voorheen (submit_review degradeert daar zelf naar review-zonder-
-          # comments).
+          # (submit_review.py return 3). Sinds operator-besluit 2026-12-01 is
+          # ELK niet-nul resultaat fataal: het betekent altijd dat er geen
+          # review is gepost. De inline-degrade en de APPROVE->COMMENT-terugval
+          # geven zelf 0 terug, dus die raken deze gate niet.
           # Operator-besluit 2026-12-01: een run die GEEN review kon posten is
           # nooit stil. De aanvrager moet op de PR kunnen lezen WAAROM, zodat
           # hij het bij de beheerder kan neerleggen in plaats van te wachten.
@@ -601,6 +601,14 @@ jobs:
             # melding met de reden en de run-link.
             gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${{ inputs.pr_number }}/comments" \
               -f body="$(printf '%s\n'                 '<!-- pr-piet-failure:v1 -->'                 '**PR-Piet kon geen review plaatsen.**'                 ''                 "- Reden: ${reason}"                 "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"                 ''                 '_Dit is een fout van de reviewer, niet een oordeel over de PR._')" >/dev/null 2>&1 || true
+            # De 'if: failure()'-stap verderop schrijft de status opnieuw; zonder
+            # deze doorsluizing overschreef die de zojuist gezette reden met
+            # generieke tekst (bevinding op #12).
+            {
+              echo "PR_PIET_FAIL_REASON<<PR_PIET_EOF"
+              echo "$reason"
+              echo "PR_PIET_EOF"
+            } >> "$GITHUB_ENV"
             echo "::error::PR-Piet: geen review gepost (rc=$rc) — $reason"
             exit 1
           fi
@@ -690,11 +698,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           REASON: ${{ steps.model.outputs.reason }}
+          SUBMIT_REASON: ${{ env.PR_PIET_FAIL_REASON }}
         run: |
           # Een gefaalde run mag de persistente thread niet in
           # "review in progress" achterlaten (gezien bij de mislukte
           # /review2-E2E, pr-piet-test PR #19).
-          if [ -n "$REASON" ]; then
+          # GAF DE SUBMIT-STAP EEN REDEN MEE, dan is die leidend; anders
+          # overschrijft deze stap de concrete uitleg met generieke tekst.
+          if [ -n "${SUBMIT_REASON:-}" ]; then
+            python3 pr-piet/scripts/upsert_status_comment.py \
+              --pr-number "${{ inputs.pr_number }}" \
+              --state failed --detail "$SUBMIT_REASON" || true
+          elif [ -n "$REASON" ]; then
             python3 pr-piet/scripts/upsert_status_comment.py \
               --pr-number "${{ inputs.pr_number }}" \
               --state failed --detail "$REASON" || true
@@ -908,6 +923,11 @@ jobs:
               --state failed --detail "$reason (tier 2)" || true
             gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${{ inputs.pr_number }}/comments" \
               -f body="$(printf '%s\n'                 '<!-- pr-piet-failure:v1 -->'                 '**PR-Piet kon de second opinion niet plaatsen.**'                 ''                 "- Reden: ${reason}"                 "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"                 ''                 '_Dit is een fout van de reviewer, niet een oordeel over de PR._')" >/dev/null 2>&1 || true
+            {
+              echo "PR_PIET_FAIL_REASON<<PR_PIET_EOF"
+              echo "$reason"
+              echo "PR_PIET_EOF"
+            } >> "$GITHUB_ENV"
             echo "::error::PR-Piet tier 2: geen review gepost (rc=$rc) — $reason"
             exit 1
           fi
@@ -980,11 +1000,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           REASON: ${{ steps.model.outputs.reason }}
+          SUBMIT_REASON: ${{ env.PR_PIET_FAIL_REASON }}
         run: |
           # Een gefaalde run mag de persistente thread niet in
           # "review in progress" achterlaten (gezien bij de mislukte
           # /review2-E2E, pr-piet-test PR #19).
-          if [ -n "$REASON" ]; then
+          # GAF DE SUBMIT-STAP EEN REDEN MEE, dan is die leidend; anders
+          # overschrijft deze stap de concrete uitleg met generieke tekst.
+          if [ -n "${SUBMIT_REASON:-}" ]; then
+            python3 pr-piet/scripts/upsert_status_comment.py \
+              --pr-number "${{ inputs.pr_number }}" \
+              --state failed --detail "$SUBMIT_REASON" || true
+          elif [ -n "$REASON" ]; then
             python3 pr-piet/scripts/upsert_status_comment.py \
               --pr-number "${{ inputs.pr_number }}" \
               --state failed --detail "$REASON" || true
