@@ -120,6 +120,39 @@ class TestSilentDegradationFailsClosed(unittest.TestCase):
         self.assertEqual(calls[1].get("event"), "COMMENT",
                          "de terugval moet een review opleveren, geen tweede APPROVE")
 
+    def test_approve_and_comment_both_refused_returns_rc1(self):
+        """Mislukt óók de COMMENT-terugval, dan is er nog steeds geen review.
+
+        Dat mag geen groene run zijn: rc 1 maakt de stap rood (zij het niet
+        hard-fataal zoals rc 3). Zonder deze test was dat pad onbewaakt.
+        """
+        json_path = Path(__file__).resolve().parents[1] / ".scratch" / "test_review_clean2.json"
+        json_path.parent.mkdir(exist_ok=True)
+        json_path.write_text('{"review": {"key_issues_to_review": []}}', encoding="utf-8")
+
+        calls = []
+
+        def fake_request(method, url, token, payload=None, *a, **kw):
+            calls.append(dict(payload or {}))
+            raise RuntimeError(
+                'GitHub API 422: {"errors":["GitHub Actions is not permitted '
+                'to approve pull requests."]}'
+            )
+
+        with mock.patch.object(submit_review, "get_added_lines_per_file",
+                               return_value={}), \
+             mock.patch.object(submit_review, "_request",
+                               side_effect=fake_request), \
+             mock.patch.object(submit_review, "find_reviews_for_head",
+                               return_value=[]), \
+             mock.patch.object(submit_review, "latest_findings_state",
+                               return_value=[]):
+            rc = _run_main(["--review-json", str(json_path)])
+
+        self.assertEqual(rc, 1, "geen review betekent een niet-schone uitkomst")
+        self.assertEqual([c.get("event") for c in calls], ["APPROVE", "COMMENT"],
+                         "eerst APPROVE, dan precies één COMMENT-terugval")
+
 
 if __name__ == "__main__":
     unittest.main()
