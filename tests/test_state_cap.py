@@ -55,6 +55,9 @@ class TestStateCap(unittest.TestCase):
         payload = marker.split("pr-piet-findings:v1 ", 1)[1].rsplit(" -->", 1)[0]
         trimmed = json.loads(payload)["findings"]
         self.assertGreaterEqual(len(trimmed), 1, "er moet minstens één bevinding overblijven")
+        # Wat overleeft moet de VOORAAN geordende set zijn (actief eerst), dus de
+        # bewaarde id's zijn een prefix van de input — niet de nieuwste.
+        self.assertEqual([e["id"] for e in trimmed], [f["id"] for f in findings[: len(trimmed)]])
 
     def test_content_above_the_cap_is_clipped_with_marker(self):
         content = "y" * 5000

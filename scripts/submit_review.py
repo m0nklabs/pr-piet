@@ -254,14 +254,18 @@ def findings_state_marker(findings: list[dict]) -> str:
 
     GitHub weigert een review-body boven 65.536 tekens, en een review die niet
     geplaatst kan worden is precies de faalmodus die we niet willen. Daarom
-    een harde grens op het marker-payload: past hij niet, dan vallen de oudste
-    (resolved) entries af tot hij wel past. Bevindingen zijn met 2000 tekens
-    per stuk fors, dus dit is geen theoretisch scenario.
+    een harde grens op het marker-payload.
+
+    Er valt van achteren af. Omdat `build_findings_state` actieve bevindingen
+    vooraan zet en resolved daarachter, sneuvelen normaal eerst de resolved
+    entries — maar dat is geen garantie: is de actieve set zelf te groot, dan
+    gaan er ook actieve bevindingen af. Bewust: een marker die de review laat
+    mislukken is erger dan een ingekorte state.
     """
     if not findings:
         return ""
-    # Oudste eerst weg: resolved-entries staan achteraan, maar de lijst is al
-    # op relevantie geordend (actief eerst), dus van achteren inkorten is goed.
+    # Van achteren inkorten: normaal zijn dat de resolved-entries (actief staat
+    # vooraan), maar bij een te grote actieve set gaat er ook actief af.
     trimmed = list(findings)
     while True:
         payload = json.dumps(
