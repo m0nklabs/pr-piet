@@ -135,16 +135,28 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           # Elke issue-comment op een PR triggert deze workflow, maar alleen
-          # comments met een pr-agent-commando (een regel die begint met
-          # /commando) zijn een review-verzoek. Status-updates van andere
-          # agents of discussies skippen de hele run — GÉEN rode run, want
-          # harde regel 2 geldt alleen voor échte model-/gateway-fouten.
+          # comments die BEGINNEN met een pr-agent-commando zijn een
+          # review-verzoek. Status-updates van andere agents of discussies
+          # skippen de hele run — GÉEN rode run, want harde regel 2 geldt alleen
+          # voor échte model-/gateway-fouten.
           proceed=true
           if [ "$EVENT_NAME" = "issue_comment" ]; then
-            if ! printf '%s' "$COMMENT_BODY" | grep -qiE \
+            # pr-agent negeert elke comment die niet met een commando BEGINT
+            # ("Ignoring comment not starting with /"). Deze guard moet even
+            # streng zijn: zocht hij het commando op elke regel, dan startte een
+            # gewone conversatie-comment die "/review" slechts noemt een run die
+            # pr-agent vervolgens negeerde — en dat werd een RODE run zonder
+            # review (oelala #256, 2026-12-03). Zie
+            # scripts/comment_command_guard.py + de unit-tests.
+            # Let op: deze stap draait VÓÓR de checkout van pr-piet, dus de
+            # logica staat hier inline. tests/test_comment_command_guard.py
+            # voert dit blok uit de workflow zelf uit, zodat de inline-versie en
+            # de helper niet uit elkaar kunnen lopen.
+            first_line=$(printf '%s\n' "$COMMENT_BODY" | grep -m1 -v '^[[:space:]]*$' || true)
+            if ! printf '%s' "$first_line" | grep -qiE \
               '^[[:space:]]*/(review2?([[:space:]]|=|$)|(improve|describe|ask|help|update_changelog|add_docs|generate_labels|find_similar_component|feedback)([[:space:]]|$))'; then
               proceed=false
-              echo "::notice::Comment bevat geen pr-agent-commando — PR-Piet overgeslagen (zet het commando op een eigen regel, bv. '/review')"
+              echo "::notice::Comment begint niet met een pr-agent-commando — PR-Piet overgeslagen (zet bv. '/review' op de EERSTE regel)"
             fi
           fi
           echo "proceed=$proceed" >> "$GITHUB_OUTPUT"
