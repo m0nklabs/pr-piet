@@ -29,8 +29,9 @@ jobs:
       base_branch: ${{ github.event.pull_request.base.ref || '' }}
       # Operator-besluit 2026-10-03: tier 2 draait NIET automatisch.
       # Deze regel stond sinds de eerste uitrol (2026-08-27, 9fe145a) op
-      # true en was daarmee het enige repo in de org waar glm-5.3 bij elke
-      # schone tier-1 meeliep; de andere 55 callers hebben false.
+      # true en was daarmee de enige caller in de org waar glm-5.3 bij elke
+      # schone tier-1 meeliep. De andere callers hebben hem uit: deels expliciet
+      # op false, deels door de default (false) te laten staan.
       # /review2 blijft werken: de tier-2-gate OR't op command == 'review2'.
       enable_tier2: false
       auto_describe: true
