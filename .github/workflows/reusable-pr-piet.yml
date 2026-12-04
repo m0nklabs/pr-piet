@@ -257,7 +257,13 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           # Zelfde guard als in de map-job: een comment zonder pr-agent-
-          # commando (regel begint niet met /commando) is geen review-verzoek.
+          # commando is geen review-verzoek.
+          #
+          # LET OP: dit is de TWEEDE guard (de map-job heeft er ook een) en
+          # deze bepaalt wat de review doet. Beide volgen dezelfde regel als
+          # pr-agent: alleen de EERSTE niet-lege regel telt. Toen alleen de
+          # map-guard was aangepast, kwam een conversatie-comment met '/review'
+          # op de laatste regel hier alsnog door (oelala #256, 2026-12-03).
           # Zonder deze guard gaat pr-agent de comment verkeerd parsen
           # ("Unknown command: **head:" op caretaker PR #8, 2026-08-30) en
           # draait de submit-step op exit 3: een rode run op een gewone
@@ -267,22 +273,23 @@ jobs:
           proceed=true
           command=""
           if [ "$EVENT_NAME" = "issue_comment" ]; then
-            if printf '%s' "$COMMENT_BODY" | grep -qiE \
+            first_line=$(printf '%s\n' "$COMMENT_BODY" | grep -m1 -v '^[[:space:]]*$' || true)
+            if printf '%s' "$first_line" | grep -qiE \
               '^[[:space:]]*/review2([[:space:]]|=|$)'; then
               # Handmatige second opinion (operator-besluit 2026-10-03):
               # tier 2 draait niet automatisch meer, maar mag op verzoek.
               # pr-agent kent /review2 niet; de tier-2-job herschrijft de
               # event-payload naar /review voordat de action start.
               command="review2"
-            elif printf '%s' "$COMMENT_BODY" | grep -qiE \
+            elif printf '%s' "$first_line" | grep -qiE \
               '^[[:space:]]*/review([[:space:]]|=|$)'; then
               command="agent"
-            elif printf '%s' "$COMMENT_BODY" | grep -qiE \
+            elif printf '%s' "$first_line" | grep -qiE \
               '^[[:space:]]*/(improve|describe|ask|help|update_changelog|add_docs|generate_labels|find_similar_component|feedback)([[:space:]]|$)'; then
               command="agent"
             else
               proceed=false
-              echo "::notice::Comment bevat geen pr-agent-commando — review overgeslagen (zet het commando op een eigen regel, bv. '/review')"
+              echo "::notice::Comment bevat geen pr-agent-commando — review overgeslagen (zet '/review' op de EERSTE regel)"
             fi
           fi
           echo "proceed=$proceed" >> "$GITHUB_OUTPUT"

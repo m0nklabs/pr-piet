@@ -77,21 +77,41 @@ class TestWorkflowGuardStep(unittest.TestCase):
 
     WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/reusable-pr-piet.yml"
 
-    def _guard_snippet(self) -> str:
+    def _guard_snippets(self) -> list[str]:
+        """Alle guard-stappen uit de workflow, als uitvoerbare bash.
+
+        Er zijn er TWEE — een in de map-job en een in review_tier1 — en de
+        tweede bepaalt wat de review doet. Een eerdere versie van deze test
+        pakte alleen de eerste, waardoor de tier-1-guard ongefixt kon blijven
+        (bevinding op pr-piet #14).
+        """
         yaml_text = self.WORKFLOW.read_text()
         marker = "      - name: Commando-guard (issue_comment)"
-        start = yaml_text.index(marker)
-        run_start = yaml_text.index("        run: |", start) + len("        run: |\n")
-        end = yaml_text.index("      - name:", run_start)
-        lines = []
-        for line in yaml_text[run_start:end].splitlines():
-            lines.append(line[10:] if line.startswith(" " * 10) else line)
-        return "\n".join(lines)
+        snippets = []
+        search_from = 0
+        while True:
+            try:
+                start = yaml_text.index(marker, search_from)
+            except ValueError:
+                break
+            run_start = yaml_text.index("        run: |", start) + len("        run: |\n")
+            end = yaml_text.index("      - name:", run_start)
+            lines = []
+            for line in yaml_text[run_start:end].splitlines():
+                lines.append(line[10:] if line.startswith(" " * 10) else line)
+            snippets.append("\n".join(lines))
+            search_from = end
+        assert len(snippets) >= 2, f"verwacht minstens twee guard-stappen, vond {len(snippets)}"
+        return snippets
 
-    def _run_guard(self, body: str) -> str:
+    def _guard_snippet(self) -> str:
+        """De guard die de review bestuurt (de laatste in het bestand)."""
+        return self._guard_snippets()[-1]
+
+    def _run_guard(self, body: str, snippet: str | None = None) -> str:
         import subprocess
         import tempfile
-        snippet = self._guard_snippet()
+        snippet = snippet if snippet is not None else self._guard_snippet()
         with tempfile.NamedTemporaryFile("w", suffix=".out", delete=False) as handle:
             out_path = handle.name
         try:
@@ -122,9 +142,13 @@ class TestWorkflowGuardStep(unittest.TestCase):
             "/reviewing the diff",
             "gewoon een opmerking zonder commando",
         ]
-        for body in cases:
-            with self.subTest(body=body):
-                self.assertIn(f"proceed={'true' if has_command(body) else 'false'}", self._run_guard(body))
+        for snippet in self._guard_snippets():
+            for body in cases:
+                with self.subTest(body=body, step=snippet.splitlines()[0][:40]):
+                    self.assertIn(
+                        f"proceed={'true' if has_command(body) else 'false'}",
+                        self._run_guard(body, snippet),
+                    )
 
     def test_real_guard_skips_the_oelala_256_comment(self):
         body = (
@@ -132,7 +156,8 @@ class TestWorkflowGuardStep(unittest.TestCase):
             "canonical implementation** and a newer one duplicated it.\n\n"
             "/review requested; the review of the current head is what this needs now.\n"
         )
-        self.assertIn("proceed=false", self._run_guard(body))
+        for snippet in self._guard_snippets():
+            self.assertIn("proceed=false", self._run_guard(body, snippet))
 
 
 if __name__ == "__main__":
