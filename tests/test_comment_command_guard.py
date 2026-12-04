@@ -99,19 +99,18 @@ class TestWorkflowGuardStep(unittest.TestCase):
             lines = []
             for line in yaml_text[run_start:end].splitlines():
                 lines.append(line[10:] if line.startswith(" " * 10) else line)
-            snippets.append("\n".join(lines))
+            snippet = "\n".join(lines)
+            self.assertIn(
+                "proceed=", snippet,
+                "de extractie pakte een verkeerd blok — is de YAML-vorm van de guard veranderd?",
+            )
+            snippets.append(snippet)
             search_from = end
-        assert len(snippets) >= 2, f"verwacht minstens twee guard-stappen, vond {len(snippets)}"
         return snippets
 
-    def _guard_snippet(self) -> str:
-        """De guard die de review bestuurt (de laatste in het bestand)."""
-        return self._guard_snippets()[-1]
-
-    def _run_guard(self, body: str, snippet: str | None = None) -> str:
+    def _run_guard(self, body: str, snippet: str) -> str:
         import subprocess
         import tempfile
-        snippet = snippet if snippet is not None else self._guard_snippet()
         with tempfile.NamedTemporaryFile("w", suffix=".out", delete=False) as handle:
             out_path = handle.name
         try:
@@ -142,13 +141,41 @@ class TestWorkflowGuardStep(unittest.TestCase):
             "/reviewing the diff",
             "gewoon een opmerking zonder commando",
         ]
-        for snippet in self._guard_snippets():
+        snippets = self._guard_snippets()
+        self.assertGreaterEqual(len(snippets), 2, "beide guards moeten getest worden")
+        for snippet in snippets:
             for body in cases:
-                with self.subTest(body=body, step=snippet.splitlines()[0][:40]):
+                with self.subTest(body=body):
                     self.assertIn(
                         f"proceed={'true' if has_command(body) else 'false'}",
                         self._run_guard(body, snippet),
                     )
+
+    def test_no_guard_scans_every_line(self):
+        """De invariant, onafhankelijk van stapnamen en YAML-vorm.
+
+        Elke grep over COMMENT_BODY moet de `grep -m1 -v` zijn die de eerste
+        niet-lege regel pakt. Een guard die de hele body scant — ook een DERDE
+        met een andere naam, of een die de extractie hierboven mist — valt hier
+        door de mand.
+        """
+        yaml_text = self.WORKFLOW.read_text()
+        offenders = [
+            line.strip()
+            for line in yaml_text.splitlines()
+            if '"$COMMENT_BODY" | grep' in line
+            and "grep -m1 -v '^[[:space:]]*$'" not in line
+        ]
+        self.assertEqual(offenders, [], f"guard scant nog de hele body: {offenders}")
+
+    def test_review2_routing_reaches_the_tier1_guard(self):
+        """De /review2-tak is een eigen pad: die moet `command=review2` geven."""
+        tier1 = self._guard_snippets()[-1]
+        for body in ("/review2", "/review2=moonshotai/kimi-k3"):
+            with self.subTest(body=body):
+                self.assertIn("command=review2", self._run_guard(body, tier1))
+        self.assertIn("command=agent", self._run_guard("/review", tier1))
+        self.assertIn("command=", self._run_guard("geen commando", tier1))
 
     def test_real_guard_skips_the_oelala_256_comment(self):
         body = (
