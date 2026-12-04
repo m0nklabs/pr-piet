@@ -30,8 +30,9 @@ jobs:
       # Operator-besluit 2026-10-03: tier 2 draait NIET automatisch.
       # Deze regel stond sinds de eerste uitrol (2026-08-27, 9fe145a) op
       # true en was daarmee de enige caller in de org waar glm-5.3 bij elke
-      # schone tier-1 meeliep. De andere callers hebben hem uit: deels expliciet
-      # op false, deels door de default (false) te laten staan.
+      # schone tier-1 meeliep. De andere 55 callers zetten de regel expliciet op
+      # false (gemeten 2026-12-04 over alle 56 caller-bestanden: 1 true, 55
+      # false, 0 zonder de regel).
       # /review2 blijft werken: de tier-2-gate OR't op command == 'review2'.
       enable_tier2: false
       auto_describe: true
