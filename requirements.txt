@@ -5,3 +5,7 @@ tree-sitter-python==0.25.0
 tree-sitter-typescript==0.23.2
 tree-sitter-go==0.25.0
 tree-sitter-rust==0.24.2
+# parse_review_command.py imports yaml; the workflow runs it with the *system*
+# python3, so on a runner without the python3-yaml distro package the /review
+# command cannot be parsed. Pinned to the version the self-hosted runners carry.
+pyyaml==6.0.3
