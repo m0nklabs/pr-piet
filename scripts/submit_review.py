@@ -126,7 +126,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
           isResolved
           isOutdated
           path
-          comments(first: 1) { nodes { author { login } body } }
+          comments(first: 1) { nodes { author { login __typename } body } }
         }
       }
     }
@@ -166,7 +166,12 @@ def normalise_threads(data: dict) -> list[dict]:
         comments = (thread.get("comments") or {}).get("nodes") or []
         first = comments[0] if comments else {}
         body = (first.get("body") or "").strip()
-        author = ((first.get("author") or {}).get("login") or "")
+        author_obj = first.get("author") or {}
+        author = author_obj.get("login") or ""
+        # __typename onderscheidt een app-bot van een mens met dezelfde login.
+        # Alleen op de [bot]-suffix afgaan is niet genoeg: `mergify` bestaat als
+        # gebruikersnaam én als app-slug (bevinding op #18).
+        is_bot = (author_obj.get("__typename") or "") == "Bot"
         header = _thread_header(body)
         out.append({
             "id": thread.get("id") or "",
@@ -174,6 +179,7 @@ def normalise_threads(data: dict) -> list[dict]:
             "outdated": bool(thread.get("isOutdated")),
             "path": thread.get("path") or "",
             "author": author,
+            "is_bot": is_bot,
             # Zelfde identiteit als de finding-state: _finding_key hasht te
             # lange keys, dus een rauwe f-string zou daar nooit op matchen.
             "finding_id": _finding_key(
@@ -201,9 +207,8 @@ def threads_to_resolve(
 
     Alleen threads met een herkenbare bevindingskop komen in aanmerking: zonder
     kop weten we niet welke bevinding erbij hoort, dus blijft hij open. Twee
-    gronden, beide controleerbaar:
-    - de geankerde regel staat niet meer in de diff (outdated);
-    - de bevinding komt in deze ronde niet meer voor (id niet in active_ids).
+    grond: de bevinding komt in deze ronde niet meer voor (id niet in
+    active_ids).
 
     Nooit een thread van iemand anders en nooit iets dat al dicht is.
     """
@@ -214,12 +219,19 @@ def threads_to_resolve(
     for thread in threads:
         if thread.get("resolved") or not thread.get("id"):
             continue
+        if not thread.get("is_bot"):
+            continue  # een mens met dezelfde login is niet ons
         if _login_core(thread.get("author")) != me:
             continue
         finding_id = thread.get("finding_id") or ""
         if not finding_id:
             continue  # geen kop: niet aanraken
-        if thread.get("outdated") or finding_id not in active_ids:
+        # Eén grond, bewust: de bevinding komt in deze ronde niet meer voor.
+        # "outdated" alleen is géén grond — de regel kan verschoven zijn terwijl
+        # de bevinding nog bestaat, en als de vervangende inline comment door
+        # de resolvable-filter valt, staat die bevinding nergens meer als thread
+        # (bevinding op #18).
+        if finding_id not in active_ids:
             doomed.append(thread["id"])
     return doomed
 

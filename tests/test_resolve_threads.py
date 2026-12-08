@@ -31,9 +31,10 @@ SELF_GRAPHQL = "github-actions"
 
 
 def _thread(tid, *, resolved=False, outdated=False, author=SELF_GRAPHQL, path="a.py",
-            body="**[verified-bug] Iets**\nuitleg"):
+            body="**[verified-bug] Iets**\nuitleg", typename="Bot"):
     return {"id": tid, "isResolved": resolved, "isOutdated": outdated, "path": path,
-            "comments": {"nodes": [{"author": {"login": author}, "body": body}]}}
+            "comments": {"nodes": [
+                {"author": {"login": author, "__typename": typename}, "body": body}]}}
 
 
 def _graphql(nodes):
@@ -68,8 +69,12 @@ class TestSelection(unittest.TestCase):
     def _doomed(self, nodes, active=(), login=SELF_REST):
         return sr.threads_to_resolve(sr.normalise_threads(_graphql(nodes)), set(active), login)
 
-    def test_outdated_is_closed(self):
-        self.assertEqual(self._doomed([_thread("T1", outdated=True)]), ["T1"])
+    def test_outdated_alone_is_not_a_reason(self):
+        """Een verschoven regel betekent niet dat de bevinding weg is."""
+        self.assertEqual(self._doomed([_thread("T1", outdated=True)], active=set()), ["T1"])
+        active = {"a.py::[verified-bug] Iets"}
+        self.assertEqual(self._doomed([_thread("T1", outdated=True)], active=active), [],
+                         "outdated + nog actief hoort open te blijven")
 
     def test_finding_that_is_gone_is_closed(self):
         self.assertEqual(self._doomed([_thread("T2")], active=set()), ["T2"])
@@ -92,13 +97,13 @@ class TestSelection(unittest.TestCase):
 
     def test_everything_together(self):
         nodes = [
-            _thread("T1", outdated=True),
+            _thread("T1", body="**[backlog] Ook weg**"),
             _thread("T2", body="**[backlog] Weg**\ntekst"),
             _thread("T3"),
             _thread("T4", author="m0nk111"),
             _thread("T5", resolved=True),
         ]
-        # T1 = regel weg uit de diff; T2 = bevinding niet meer gevonden;
+        # T1 = bevinding niet meer gevonden; T2 = idem;
         # T3 = nog actief; T4 = van een mens; T5 = al dicht.
         self.assertEqual(
             self._doomed(nodes, active={"a.py::[verified-bug] Iets"}),
@@ -216,6 +221,7 @@ class TestPagination(unittest.TestCase):
         def fake(query, token, variables=None):
             index = calls["n"]
             calls["n"] += 1
+            calls.setdefault("afters", []).append((variables or {}).get("after"))
             return pages[min(index, len(pages) - 1)]
 
         sr._graphql = fake
@@ -230,9 +236,11 @@ class TestPagination(unittest.TestCase):
         }}}}
 
     def test_two_pages_are_combined(self):
-        self._patch([self._page(["A", "B"], True, "c1"), self._page(["C"], False)])
+        calls = self._patch([self._page(["A", "B"], True, "c1"), self._page(["C"], False)])
         threads = sr._fetch_open_threads("m0nklabs/pr-piet", "18", "t")
         self.assertEqual([t["id"] for t in threads], ["A", "B", "C"])
+        # De cursor moet écht meegestuurd worden; anders pagineert de test niets.
+        self.assertEqual(calls["afters"], [None, "c1"])
 
     def test_single_page_needs_one_call(self):
         calls = self._patch([self._page(["A"], False)])
@@ -268,6 +276,29 @@ class TestIncrementalGate(unittest.TestCase):
 
     def test_stale_body_blocks_even_when_it_looks_full(self):
         self.assertTrue(sr.review_is_incremental("## PR-Piet review", False))
+
+class TestBotIdentity(unittest.TestCase):
+    """Een mens met dezelfde login als een app mag nooit als "ons" gelden.
+
+    Regressie op #18: `_login_core` stript `[bot]` aan beide kanten, dus
+    `mergify` (gebruiker) en `mergify[bot]` (app) werden ononderscheidbaar.
+    """
+
+    def test_a_human_with_the_bot_slug_is_not_ours(self):
+        threads = sr.normalise_threads(_graphql([
+            _thread("H1", author="mergify", typename="User")]))
+        self.assertEqual(sr.threads_to_resolve(threads, set(), "mergify[bot]"), [])
+
+    def test_the_real_bot_is_ours(self):
+        threads = sr.normalise_threads(_graphql([
+            _thread("B1", author="mergify", typename="Bot")]))
+        self.assertEqual(sr.threads_to_resolve(threads, set(), "mergify[bot]"), ["B1"])
+
+    def test_github_actions_pair_still_matches(self):
+        threads = sr.normalise_threads(_graphql([
+            _thread("G1", author="github-actions", typename="Bot")]))
+        self.assertEqual(
+            sr.threads_to_resolve(threads, set(), "github-actions[bot]"), ["G1"])
 
 
 if __name__ == "__main__":
