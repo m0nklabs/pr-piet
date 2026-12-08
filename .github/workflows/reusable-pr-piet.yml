@@ -583,9 +583,21 @@ jobs:
           # run de foutoutput van een andere PR print.
           out_path="$(mktemp -t pr-agent-submit.XXXXXXXX.out)"
           err_path="$(mktemp -t pr-agent-submit.XXXXXXXX.err)"
+          # Incrementeel = push-trigger (synchronize) of een handmatige
+          # "/review -i". Zonder dit signaal kan submit_review.py het niet weten:
+          # de workflow zet publish_output=false, dus er is geen review-comment
+          # om een incrementele marker in te vinden.
+          incremental_flag=""
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.action }}" = "synchronize" ]; then
+            incremental_flag="--incremental"
+          fi
+          case "${{ github.event.comment.body }}" in
+            *"-i"*) incremental_flag="--incremental" ;;
+          esac
           python3 pr-piet/scripts/submit_review.py \
             --pr-number "${{ inputs.pr_number }}" \
             --heading "PR-Piet Review (tier 1)" \
+            ${incremental_flag} \
             --since "${{ steps.ts.outputs.since }}" \
             --model "${{ steps.model.outputs.model_label }}" \
             ${json_arg} \
