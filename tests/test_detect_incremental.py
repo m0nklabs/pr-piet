@@ -45,6 +45,17 @@ class TestIsIncremental(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertTrue(di.is_incremental(body))
 
+    def test_the_fork_s_trailing_comment_is_honoured(self):
+        """De fork kent '#' als commentaar; shlex.split zou dat missen."""
+        for body in ("/review -i#x", "/review -i# note", '/review "-i"#c',
+                     "/review \\-i#c"):
+            with self.subTest(body=body):
+                self.assertTrue(di.is_incremental(body),
+                                "de fork leest hier -i, dus wij ook")
+
+    def test_a_commented_out_flag_is_not_an_argument(self):
+        self.assertFalse(di.is_incremental("/review #-i"))
+
     def test_plain_reviews_are_not_incremental(self):
         for body in ("", "/review", "non-issue", "/review $(echo -i)", "non" + "-i"):
             with self.subTest(body=body):

@@ -217,6 +217,29 @@ class TestNoInlineCommentBody(unittest.TestCase):
         self.assertEqual(offenders, [],
                          "comment-body hoort via env:, niet inline in run:")
 
+    def test_a_broken_detector_fails_closed(self):
+        """Lukt de detectie niet, dan geldt de review als incrementeel.
+
+        "Onbekend" mag nooit als "volledig" gelden: dan ruimt de opruiming
+        threads op met een halve bevindingenset (bevinding op #20).
+        """
+        import subprocess
+        run = next(r for r in [
+            step.get("run") or ""
+            for spec in (self._workflow().get("jobs") or {}).values()
+            for step in spec.get("steps") or []
+        ] if 'incremental_flag="--incremental"' in r)
+        block = run[run.index("detect_rc=0"):run.index("--pr-number")]
+        block = block.replace("pr-piet/scripts/detect_incremental.py",
+                              "/nonexistent/detect_incremental.py")
+        script = ('incremental_flag=""\n' + block
+                  + '\nprintf "%s" "$incremental_flag"')
+        out = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "COMMENT_BODY": "/review"})
+        self.assertEqual(out.stdout, "--incremental",
+                         "een kapotte detector moet niet opruimen")
+
     def test_the_incremental_flag_is_computed_from_env(self):
         runs = [step.get("run") or ""
                 for spec in (self._workflow().get("jobs") or {}).values()
@@ -244,7 +267,8 @@ class TestNoInlineCommentBody(unittest.TestCase):
             for spec in (self._workflow().get("jobs") or {}).values()
             for step in spec.get("steps") or []
         ] if 'incremental_flag="--incremental"' in r)
-        block = run[run.index('if python3 '):run.index("--pr-number")]
+        start = run.index("detect_rc=0")
+        block = run[start:run.index("--pr-number")]
         # In de workflow staat de clone als pr-piet/ in de workspace; in de test
         # wijst hetzelfde script naar onze eigen checkout.
         root = pathlib.Path(__file__).resolve().parents[1]

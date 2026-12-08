@@ -32,7 +32,13 @@ def is_incremental(body: str) -> bool:
     # fork doet; args[0] is het eerste token NA het commando.
     escaped = text.replace("'", "\\'")
     try:
-        words = shlex.split(escaped, posix=True)
+        # shlex.shlex, niet shlex.split: die laatste zet commenters='' terwijl
+        # de fork '#' als commentaar kent. Met split zou "-i#x" een token
+        # "-i#x" blijven, terwijl de fork "-i" leest en dus WEL incrementeel
+        # draait -- onder-detectie, de gevaarlijke kant (#20).
+        lexer = shlex.shlex(escaped, posix=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
     except ValueError:
         return False
     return FLAG in words[1:2]

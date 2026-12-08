@@ -266,8 +266,10 @@ def review_is_incremental(body: str, had_fresh_body: bool, flag: bool = False) -
     daardoor ALTIJD waar — de opruiming sloeg zichzelf org-breed af
     (bevinding 2026-12-08 op oelala #256).
 
-    Zonder enig signaal (lege body, geen vlag, geen verse comment) geldt de
-    review als incrementeel: dan ruimen we niet op.
+    Alleen een lege body zonder vlag en zonder verse comment geldt als
+    incrementeel. Let op: de workflow-vlag is in deze stack het enige
+    betrouwbare signaal -- er is geen verse guide-comment om markers in te
+    vinden (publish_output=false).
     """
     if flag:
         return True
