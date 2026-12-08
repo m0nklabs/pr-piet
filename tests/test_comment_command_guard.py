@@ -223,12 +223,13 @@ class TestNoInlineCommentBody(unittest.TestCase):
         flagged = [r for r in runs if 'incremental_flag="--incremental"' in r]
         self.assertTrue(flagged, "de incrementele vlag wordt niet meer gezet")
         for run in flagged:
-            self.assertIn("${COMMENT_BODY:-}", run,
-                          "de body moet via env komen")
+            self.assertNotIn("github.event.comment.body", run,
+                             "de body mag niet inline staan")
             # Token-scan over de hele body: over-detecteren is veilig,
             # onder-detecteren niet (bevindingen op #20).
-            self.assertIn("grep -qE", run)
-            self.assertIn('(^|[[:space:]])-i([[:space:]]|$)', run)
+            # Dezelfde splitser als pr-agent: python's str.split().
+            self.assertIn("os.environ.get(\"COMMENT_BODY\"", run)
+            self.assertIn('.split()', run)
 
     def test_the_flag_survives_every_command_shape(self):
         """Een gemiste -i laat een DELTA-review als volledig opruimen.
@@ -243,7 +244,7 @@ class TestNoInlineCommentBody(unittest.TestCase):
             for spec in (self._workflow().get("jobs") or {}).values()
             for step in spec.get("steps") or []
         ] if 'incremental_flag="--incremental"' in r)
-        block = run[run.index('if printf'):run.index("--pr-number")]
+        block = run[run.index('if python3 -c'):run.index("--pr-number")]
         script = 'incremental_flag=""\n' + block + '\nprintf "%s" "$incremental_flag"'
         cases = (
             ("/review -i", "--incremental"),
@@ -258,6 +259,11 @@ class TestNoInlineCommentBody(unittest.TestCase):
             ("non-issue", ""),
             ("/review $(echo -i)", ""),
             ("/review -i $(touch /tmp/pr-piet-canary-x)", "--incremental"),
+            # Unicode-spaties: bash' [[:space:]] kent ze niet, pr-agent's
+            # splitser wel -- dus zonder de PCRE-tak zou dit openvallen (#20).
+            ("/review \u2009-i", "--incremental"),
+            ("/review \u00a0-i", "--incremental"),
+            ("/review \u2002-i", "--incremental"),
         )
         for body, expected in cases:
             with self.subTest(body=body):

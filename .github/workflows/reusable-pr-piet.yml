@@ -599,15 +599,14 @@ jobs:
           fi
           # De body komt UITSLUITEND via env: een geinterpoleerde comment-body
           # laat $(...) uitvoeren met de rechten van deze job (bevinding #20).
-          # "-i" ALS LOS TOKEN ergens in de comment => incrementeel.
-          # Over-detecteren is hier de veilige richting: dan ruimen we niet op.
-          # Onder-detecteren is fout: dan geldt een delta-review als volledig en
-          # sluit de opruiming threads met een halve bevindingenset (#20).
-          # Daarom geen fijnmazige eerste-regel-parse maar een token-scan over
-          # de hele body, met CR/LF eerst naar spaties. De body gaat via env en
-          # wordt alleen GEMATCHT, nooit uitgevoerd.
-          if printf '%s' "${COMMENT_BODY:-}" | tr '\r\n' '  ' \
-               | grep -qE '(^|[[:space:]])-i([[:space:]]|$)'; then
+          # "-i" als los token ergens in de comment? Detectie in python3 met
+          # DEZELFDE splitser als pr-agent (str.split op Python-whitespace), zodat
+          # comment-parser en detector per constructie hetzelfde vinden --
+          # inclusief NBSP en thin space, die bash' [[:space:]] niet kent.
+          # Over-detecteren is de veilige richting (niet opruimen);
+          # onder-detecteren laat een delta-review als volledig gelden (#20).
+          # De body komt via env en wordt alleen gesplitst, nooit uitgevoerd.
+          if python3 -c 'import os, sys; sys.exit(0 if "-i" in os.environ.get("COMMENT_BODY", "").split() else 1)' 2>/dev/null; then
             incremental_flag="--incremental"
           fi
           python3 pr-piet/scripts/submit_review.py \
