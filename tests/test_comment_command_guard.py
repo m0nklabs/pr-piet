@@ -240,6 +240,33 @@ class TestNoInlineCommentBody(unittest.TestCase):
         self.assertEqual(out.stdout, "--incremental",
                          "een kapotte detector moet niet opruimen")
 
+
+    def test_a_crashing_detector_fails_closed(self):
+        """Een crash geeft exit 1; dat mag geen 'volledig' zijn."""
+        import subprocess
+        import tempfile
+        run = next(r for r in [
+            step.get("run") or ""
+            for spec in (self._workflow().get("jobs") or {}).values()
+            for step in spec.get("steps") or []
+        ] if 'incremental_flag="--incremental"' in r)
+        block = run[run.index("detect_rc=0"):run.index("--pr-number")]
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
+            fh.write("raise SystemExit(1)\n")
+            crashing = fh.name
+        try:
+            block = block.replace("pr-piet/scripts/detect_incremental.py", crashing)
+            script = ('incremental_flag=""\n' + block
+                      + '\nprintf "%s" "$incremental_flag"')
+            out = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True,
+                env={"PATH": "/usr/bin:/bin", "COMMENT_BODY": "/review"})
+            self.assertEqual(out.stdout, "--incremental",
+                             "een crash (exit 1) mag niet als volledig gelden")
+        finally:
+            import os
+            os.unlink(crashing)
+
     def test_the_incremental_flag_is_computed_from_env(self):
         runs = [step.get("run") or ""
                 for spec in (self._workflow().get("jobs") or {}).values()

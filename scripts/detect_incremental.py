@@ -41,12 +41,25 @@ def is_incremental(body: str) -> bool:
         words = list(lexer)
     except ValueError:
         return False
-    return FLAG in words[1:2]
+    # De fork stript elk argument (algo/utils.py update_settings_from_args),
+    # dus "/review \" -i\"" en "/review \"-i \"" zijn daar een geldige vlag.
+    return FLAG in [word.strip() for word in words[1:2]]
+
+
+EXIT_INCREMENTAL = 0
+EXIT_FULL = 3
 
 
 def main(argv: list[str]) -> int:
+    """0 = incrementeel, 2 = volledig.
+
+    Bewust 3, niet 1 of 2: python gebruikt 1 voor een onafgevangen exceptie en
+    2 voor "kan het bestand niet openen". Beide mogen nooit als "volledig"
+    gelden, dus de aanroeper leest ALLEEN 3 als volledig en al het andere als
+    incrementeel (fail-closed).
+    """
     body = argv[1] if len(argv) > 1 else os.environ.get("COMMENT_BODY", "")
-    return 0 if is_incremental(body) else 1
+    return EXIT_INCREMENTAL if is_incremental(body) else EXIT_FULL
 
 
 if __name__ == "__main__":

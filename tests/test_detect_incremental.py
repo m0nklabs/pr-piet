@@ -61,14 +61,29 @@ class TestIsIncremental(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertFalse(di.is_incremental(body))
 
+    def test_the_fork_strips_every_argument(self):
+        """De fork doet arg.strip(): een gequote ' -i' is daar een echte vlag."""
+        for body in ('/review " -i"', '/review "-i "', '/review "\t-i"',
+                     '/review "\xa0-i"', '/review "-i\r"'):
+            with self.subTest(body=body):
+                self.assertTrue(di.is_incremental(body))
+
+    def test_full_reviews_use_their_own_exit_code(self):
+        """Exit 1 is van python (crash); 'volledig' moet 2 zijn."""
+        self.assertEqual(di.EXIT_FULL, 3)
+        self.assertEqual(di.EXIT_INCREMENTAL, 0)
+        for reserved in (1, 2):
+            self.assertNotEqual(di.EXIT_FULL, reserved,
+                                f"{reserved} is van python, niet van ons")
+
     def test_main_reads_the_environment(self):
         import os
         old = os.environ.get("COMMENT_BODY")
         os.environ["COMMENT_BODY"] = "/review -i"
         try:
-            self.assertEqual(di.main(["x"]), 0)
+            self.assertEqual(di.main(["x"]), di.EXIT_INCREMENTAL)
             os.environ["COMMENT_BODY"] = "/review"
-            self.assertEqual(di.main(["x"]), 1)
+            self.assertEqual(di.main(["x"]), di.EXIT_FULL)
         finally:
             if old is None:
                 os.environ.pop("COMMENT_BODY", None)

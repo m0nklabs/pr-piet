@@ -606,11 +606,11 @@ jobs:
           # gelden (#20). De body komt via env en wordt nooit uitgevoerd.
           detect_rc=0
           python3 pr-piet/scripts/detect_incremental.py || detect_rc=$?
-          # 0 = incrementeel, 1 = volledig. Al het andere betekent dat de
-          # detector zelf niet liep (ontbrekend script, crash): dan behandelen
-          # we de review als incrementeel. Niet opruimen is de veilige kant;
-          # "onbekend" mag nooit als "volledig" gelden (#20).
-          if [ "$detect_rc" != "1" ]; then
+          # Alleen exit 3 betekent "volledig". Al het andere telt als
+          # incrementeel: 0 is onze eigen "ja", maar ook een crash (python
+          # geeft 1), een ontbrekend script (python geeft 2) en een timeout.
+          # "Onbekend" mag nooit als "volledig" gelden (#20).
+          if [ "$detect_rc" != "3" ]; then
             incremental_flag="--incremental"
           fi
           python3 pr-piet/scripts/submit_review.py \
