@@ -82,6 +82,349 @@ def _request(method: str, url: str, token: str, payload: dict | None = None) -> 
         raise RuntimeError(f"GitHub API {exc.code} op {url}: {detail}") from exc
 
 
+GRAPHQL = f"{API}/graphql"
+
+# Een inline-comment van deze reviewer begint met de bevindingskop in bold, bv.
+# "**[verified-bug] Cap bypass**". Daarmee reconstrueer je dezelfde identiteit
+# als in de finding-state ("path::header") en kun je zien of die bevinding in
+# deze ronde nog bestaat.
+# Herkomstmarkering in een inline comment (onzichtbaar in de gerenderde review).
+# Links én rechts geankerd: de markering telt alleen als hij op een eigen regel
+# staat en de body ermee eindigt. Zonder de linker grens las een body die
+# eindigde met "Expected footer: <!-- pr-piet-tier:2 -->" als tier 2
+# (bevinding op #18).
+_THREAD_TIER = re.compile(r"(?:\A|\n)[ \t]*<!--\s*pr-piet-tier:(?P<tier>[12])\s*-->[ \t]*\Z")
+
+# De drie classificaties die de prompt elke key-issue laat beginnen.
+_FINDING_TAGS = ("[verified-bug]", "[hypothetical]", "[backlog]")
+
+
+def _thread_header(body: str) -> str:
+    """De bevindingskop uit de eerste regel van een inline comment.
+
+    Alleen als die regel volledig omvat wordt door `**`: begint én eindigt met
+    `**`. Bewust geen regex die op de eerste `*` stopt — dan werd
+    "**[verified-bug] Reject **kwargs**" afgekapt tot "[verified-bug] Reject",
+    kreeg de thread een andere identiteit dan de state en sloot de opruiming een
+    thread waarvan de bevinding nog bestond (blocking bevinding op #18).
+    """
+    text = (body or "").strip()
+    if not text:
+        return ""
+    first = text.splitlines()[0].strip()
+    if len(first) <= 4 or not first.startswith("**") or not first.endswith("**"):
+        return ""
+    header = first[2:-2].strip()
+    # Alleen een echte bevindingskop telt. Zonder deze allowlist zou een
+    # vetgedrukte kop van een ander soort thread ("**Suggestion:**", zie
+    # build_suggestion_comments) als bevinding gelden, nooit in de actieve set
+    # staan en dus gesloten worden (blocking bevinding op #18).
+    return header if header.startswith(_FINDING_TAGS) else ""
+
+
+_OPEN_THREADS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          path
+          comments(first: 1) { nodes { author { login __typename } body createdAt } }
+        }
+      }
+    }
+  }
+}
+"""
+
+_RESOLVE_THREAD = """
+mutation($threadId: ID!) {
+  resolveReviewThread(input: {threadId: $threadId}) { thread { isResolved } }
+}
+"""
+
+
+def _graphql(query: str, token: str, variables: dict | None = None) -> dict:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "pr-piet",
+        "Content-Type": "application/json",
+    }
+    data = json.dumps({"query": query, "variables": variables or {}}).encode("utf-8")
+    req = urllib.request.Request(GRAPHQL, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.load(resp)
+    if payload.get("errors"):
+        raise RuntimeError(f"GitHub GraphQL: {payload['errors'][:2]}")
+    return payload.get("data") or {}
+
+
+def normalise_threads(data: dict) -> list[dict]:
+    """GraphQL-antwoord -> lijst met wat we nodig hebben (testbaar zonder net)."""
+    threads = (((data.get("repository") or {}).get("pullRequest") or {})
+               .get("reviewThreads") or {}).get("nodes") or []
+    out = []
+    for thread in threads:
+        comments = (thread.get("comments") or {}).get("nodes") or []
+        first = comments[0] if comments else {}
+        body = (first.get("body") or "").strip()
+        author_obj = first.get("author") or {}
+        author = author_obj.get("login") or ""
+        # __typename onderscheidt een app-bot van een mens met dezelfde login.
+        # Alleen op de [bot]-suffix afgaan is niet genoeg: `mergify` bestaat als
+        # gebruikersnaam én als app-slug (bevinding op #18).
+        is_bot = (author_obj.get("__typename") or "") == "Bot"
+        tier_match = _THREAD_TIER.search(body)
+        tier = int(tier_match.group(1)) if tier_match else None
+        header = _thread_header(body)
+        out.append({
+            "id": thread.get("id") or "",
+            "resolved": bool(thread.get("isResolved")),
+            # isOutdated wordt niet meer gebruikt als grond; bewust niet bewaard.
+            "path": thread.get("path") or "",
+            "author": author,
+            "is_bot": is_bot,
+            "tier": tier,
+            "created_at": first.get("createdAt") or "",
+            # Zelfde identiteit als de finding-state: _finding_key hasht te
+            # lange keys, dus een rauwe f-string zou daar nooit op matchen.
+            "finding_id": _finding_key(
+                {"relevant_file": thread.get("path") or "", "issue_header": header}
+            ) if header else "",
+        })
+    return out
+
+
+def _login_core(login: str) -> str:
+    """Vergelijkbare vorm van een actor-login: zonder de `[bot]`-suffix.
+
+    REST noemt dezelfde actor `github-actions[bot]`, GraphQL `github-actions`.
+    Zonder deze normalisatie matcht de vergelijking nooit en doet de hele
+    opruiming niets (bevinding op #18; mijn eerste tests gebruikten aan beide
+    kanten dezelfde spelling en verborgen dat).
+    """
+    return (login or "").strip().removesuffix("[bot]")
+
+
+def threads_to_resolve(
+    threads: list[dict], active_ids: set[str], self_login: str,
+    self_tier: int = 1,
+) -> list[str]:
+    """Welke van ONZE open threads deze ronde achterhaald zijn.
+
+    Alleen threads met een herkenbare bevindingskop komen in aanmerking: zonder
+    kop weten we niet welke bevinding erbij hoort, dus blijft hij open. Twee
+    grond: de bevinding komt in deze ronde niet meer voor (id niet in
+    active_ids).
+
+    Nooit een thread van iemand anders en nooit iets dat al dicht is.
+    """
+    doomed: list[str] = []
+    me = _login_core(self_login)
+    if not me:
+        return doomed
+    for thread in threads:
+        if thread.get("resolved") or not thread.get("id"):
+            continue
+        if not thread.get("is_bot"):
+            continue  # een mens met dezelfde login is niet ons
+        if _login_core(thread.get("author")) != me:
+            continue
+        # Een thread van een andere tier heeft een andere bevindingenset; die
+        # beoordelen we niet. Ongemarkeerde threads zijn van vóór deze fix en
+        # tellen als tier 1 (de enige tier die ooit automatisch liep).
+        thread_tier = thread.get("tier")
+        if thread_tier is not None and thread_tier != self_tier:
+            continue
+        if thread_tier is None and self_tier != 1:
+            continue
+        finding_id = thread.get("finding_id") or ""
+        if not finding_id:
+            continue  # geen kop: niet aanraken
+        # Eén grond, bewust: de bevinding komt in deze ronde niet meer voor.
+        # "outdated" alleen is géén grond — de regel kan verschoven zijn terwijl
+        # de bevinding nog bestaat, en als de vervangende inline comment door
+        # de resolvable-filter valt, staat die bevinding nergens meer als thread
+        # (bevinding op #18).
+        if finding_id not in active_ids:
+            doomed.append(thread["id"])
+    return doomed
+
+
+def review_is_incremental(body: str, had_fresh_body: bool) -> bool:
+    """Dekt deze review alleen de delta (of is de body niet eens vers)?
+
+    Een stale body kan de FULL-marker dragen terwijl de run incrementeel was,
+    dus `not had_fresh_body` telt zelfstandig als "niet de hele PR bekeken".
+    """
+    if not had_fresh_body:
+        return True
+    text = body or ""
+    return ("pr-agent:review:incremental" in text
+            or "Incremental PR Reviewer Guide" in text)
+
+
+def _parse_ts(value: str):
+    """ISO-8601 -> datetime (UTC), of None als het niet te lezen is.
+
+    Lexicografisch vergelijken werkt alleen zolang beide kanten exact
+    dezelfde vorm hebben; één `+00:00` of een fractie erbij en de uitkomst
+    klopt niet meer. Bij twijfel None -> fail-closed.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def head_moved(reviewed_sha: str, current_sha: str) -> bool:
+    """Is de head verschoven sinds de analyse?
+
+    De review post op de head van vóór de modelcall; de opruiming kijkt daarna
+    naar de levende threadlijst. Ligt er een push tussen, dan beoordelen we
+    threads van nieuwer werk met een oude bevindingenset (#18). Onbekend telt
+    als "verschoven": dan ruimen we niet op.
+    """
+    if not reviewed_sha or not current_sha:
+        return True
+    return reviewed_sha != current_sha
+
+
+def posted_by_bot(posted: dict | None) -> bool:
+    """Is de review die we net postten door een BOT gedaan?
+
+    Een menselijke PAT met een login die op een app-slug lijkt mag nooit
+    dezelfde opruimrechten krijgen (reviewer-collision, #18). Ontbrekend of
+    null type telt als "nee": fail-closed.
+    """
+    return (((posted or {}).get("user") or {}).get("type") or "") == "Bot"
+
+
+def is_second_opinion(heading: str) -> bool:
+    """Draait deze aanroep de tier-2 second opinion?
+
+    Een second opinion heeft zijn eigen bevindingenset en dekt niet per se wat
+    tier 1 zag. Zou die opruimen, dan sloot hij tier-1-threads waarvan de
+    bevinding alleen in die andere set voorkomt (#18).
+    """
+    return "tier 2" in (heading or "").lower()
+
+
+def cleanup_allowed(
+    *, keep_threads: bool, state_ok: bool, review_is_incremental: bool,
+) -> bool:
+    """Mag deze run threads opruimen?
+
+    Drie uitsluitingen, elk met een reden:
+    - --keep-threads: de operator wil het niet;
+    - de finding-state is niet (volledig) opgebouwd: dan is "niet gevonden"
+      geen bewijs van "opgelost" en zouden we alles sluiten;
+    - een INCREMENTELE review dekt alleen de delta; bevindingen buiten de delta
+      zijn niet opnieuw bekeken en mogen dus niet als verdwenen gelden;
+    - een SECOND OPINION mag alleen zijn EIGEN threads beoordelen; dat is een
+      herkomstvraag (de tier-markering), geen vraag aan deze poort.
+    """
+    if keep_threads or not state_ok or review_is_incremental:
+        return False
+    return True
+
+
+def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
+    owner, _, name = repo.partition("/")
+    data = _graphql(_OPEN_THREADS_QUERY, token,
+                    {"owner": owner, "name": name, "number": int(pr_number)})
+    threads = normalise_threads(data)
+    page = (((data.get("repository") or {}).get("pullRequest") or {})
+            .get("reviewThreads") or {}).get("pageInfo") or {}
+    seen_cursors: set[str] = set()
+    pages = 1
+    while page.get("hasNextPage"):
+        cursor = page.get("endCursor") or ""
+        # Zonder deze twee remmen zou een API die hasNextPage blijft zeggen
+        # met een gelijke cursor eindeloos doorlopen (bevinding op #18).
+        if not cursor or cursor in seen_cursors or pages >= 20:
+            print("::warning::thread-paginering afgebroken (cursor/paginacap)",
+                  file=sys.stderr)
+            break
+        seen_cursors.add(cursor)
+        pages += 1
+        data = _graphql(_OPEN_THREADS_QUERY, token,
+                        {"owner": owner, "name": name, "number": int(pr_number),
+                         "after": cursor})
+        threads.extend(normalise_threads(data))
+        page = (((data.get("repository") or {}).get("pullRequest") or {})
+                .get("reviewThreads") or {}).get("pageInfo") or {}
+    return threads
+
+
+def resolve_superseded_threads(
+    repo: str, pr_number: str, token: str, state: list[dict], self_login: str,
+    self_tier: int = 1, run_started_at: str = "",
+) -> None:
+    """Sluit de threads die deze run achterhaald heeft. Faalt nooit hard.
+
+    Zonder dit blijft een goedgekeurde PR geblokkeerd door threads van een
+    eerdere ronde (repo's met required_review_thread_resolution; oelala #256
+    was APPROVED en tóch niet mergebaar).
+    """
+    if not self_login or not repo.partition("/")[0] or not repo.partition("/")[2]:
+        print("(threads niet opgeruimd: geen login of ongeldige repo-naam)",
+              file=sys.stderr)
+        return
+    try:
+        threads = _fetch_open_threads(repo, pr_number, token)
+        active_ids = {e.get("id") for e in state if e.get("state") == "active"}
+        doomed = threads_to_resolve(threads, active_ids, self_login, self_tier)
+        # Alleen threads die al bestonden TOEN DEZE RUN BEGON, mogen beoordeeld
+        # worden. Dat dicht twee gaten in één regel: een parallelle run kan zijn
+        # verse thread niet kwijtraken, en een run waarvan de analyse op een
+        # oudere head rust sluit geen threads van nieuwer werk (#18).
+        cutoff = _parse_ts(run_started_at)
+        if cutoff is None:
+            print("(threads niet opgeruimd: run-starttijd onleesbaar)",
+                  file=sys.stderr)
+            return
+        recent = {
+            t["id"] for t in threads
+            if (_parse_ts(t.get("created_at"))
+                or datetime.max.replace(tzinfo=timezone.utc)) >= cutoff
+        }
+        doomed = [t for t in doomed if t not in recent]
+
+        closed = 0
+        for thread_id in doomed:
+            try:
+                _graphql(_RESOLVE_THREAD, token, {"threadId": thread_id})
+                closed += 1
+                print(f"(thread gesloten: {thread_id})", file=sys.stderr)
+            except Exception as error:  # noqa: BLE001
+                print(f"::warning::thread {thread_id} sluiten mislukte: {error}",
+                      file=sys.stderr)
+        open_count = sum(1 for t in threads if not t.get("resolved"))
+        ours = sum(1 for t in threads if not t.get("resolved") and t.get("is_bot")
+                   and _login_core(t.get("author")) == _login_core(self_login))
+        # Altijd loggen, ook bij 0: een opruiming die niets doet hoort zichtbaar
+        # te zijn. De vorige ronde verborg een complete no-op achter stilte.
+        # De tellingen komen uit de momentopname van vóór het sluiten; zonder
+        # deze correctie meldt de regel "1 opgeruimd, 1 eigen open" voor
+        # dezelfde thread (bevinding op #18).
+        print(f"(threads: {closed} van {len(doomed)} opgeruimd, "
+              f"{max(0, ours - closed)} eigen open, "
+              f"{max(0, open_count - closed)} open totaal)", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - opruimen mag de review nooit kosten
+        print(f"::warning::threads opruimen mislukte: {error}", file=sys.stderr)
+
+
 def fetch_issue_comments(repo: str, pr_number: str, token: str) -> list:
     comments: list = []
     page = 1
@@ -751,7 +1094,7 @@ def render_review_body(
     return "\n".join(lines).rstrip()
 
 
-def build_inline_comments(review_data: dict) -> list:
+def build_inline_comments(review_data: dict, tier: int = 1) -> list:
     """Vertaal key-issues naar comments[] voor de reviews API.
 
     Gebruikt de nieuwe-lijn-nummering (line/side RIGHT) — robuuster dan
@@ -783,8 +1126,15 @@ def build_inline_comments(review_data: dict) -> list:
         fix = (issue.get("suggested_fix") or "").strip()
         if fix:
             comment["body"] = f"{body}\n\n```suggestion\n{fix}\n```"
-            if start_line < end_line:
-                comment["start_line"] = start_line
+        # Herkomstmarkering als ALLERLAATSTE regel, en de parser ankerT op het
+        # einde: anders leest hij een markering die het model citeert in zijn
+        # eigen bevinding (bewezen op #18) en sluit hij de verkeerde tier.
+        if start_line < end_line:
+            comment["start_line"] = start_line
+        # Herkomstmarkering als ALLERLAATSTE regel; de parser ankert op het
+        # einde. Anders leest hij een markering die het model citeert in zijn
+        # eigen bevinding (bewezen op #18) en sluit hij de verkeerde tier.
+        comment["body"] = f"{comment['body']}\n\n<!-- pr-piet-tier:{tier} -->"
         comments.append(comment)
     return comments
 
@@ -907,6 +1257,12 @@ def main() -> int:
     parser.add_argument("--review-json", help="pr-agent output-JSON bestand")
     parser.add_argument("--heading", default="PR Reviewer Guide",
                         help="heading van de pr-agent review-comment (fallback body)")
+    parser.add_argument(
+        "--keep-threads",
+        action="store_true",
+        help="Laat bestaande review-threads open (standaard worden eigen, "
+             "achterhaalde threads gesloten).",
+    )
     parser.add_argument("--since", help="ISO-timestamp: alleen comments hierna")
     parser.add_argument("--suggestions-heading", default="PR Code Suggestions",
                         help="heading van de pr-agent /improve-comment (code suggestions)")
@@ -1089,7 +1445,9 @@ def main() -> int:
 
     # 2. Inline comments uit de JSON (key-issues, evt. met suggested_fix-fences
     # in single-call-modus) + /improve-suggesties (2-call-modus).
-    comments = build_inline_comments(review_data) if review_data else []
+    comment_tier = 2 if is_second_opinion(args.heading) else 1
+    comments = (build_inline_comments(review_data, tier=comment_tier)
+                if review_data else [])
     # Haal de diff (pad -> toegevoegde regels) op voor de resolvable-filter
     # hieronder (GitHub 422 "Line could not be resolved" anders).
     added_lines: dict = {}
@@ -1269,6 +1627,11 @@ def main() -> int:
     # 4e. Finding-state meesturen zodat de VOLGENDE run de eerdere bevindingen
     # kent (de fork rendert ze in de prompt). Alleen bij een verse review-JSON:
     # een fallback-body herhaalt oude tekst en zou de state vervuilen.
+    # Buiten de tak initialiseren: de fallback-route (geen review-JSON) komt
+    # hier ook langs, en zonder deze regel knalde de opruiming op een
+    # NameError ná het posten van de review (bevinding op #18).
+    state: list[dict] = []
+    state_ok = False
     if body and review_data is not None:
         try:
             previous_state = latest_findings_state(repo, args.pr_number, token)
@@ -1283,6 +1646,10 @@ def main() -> int:
             )
             # Deel de bodyruimte: de marker mag alleen wat er nog over is.
             budget = GITHUB_BODY_LIMIT - len(body) - _BODY_HEADROOM
+            # Alleen bevoegdheid om op te ruimen als de payload echt een
+            # bevindingen-sectie had: een garbage-payload hoort geen threads te
+            # mogen sluiten terwijl het verdict die ook niet vertrouwt (#18).
+            state_ok = has_findings_section(review_data)
             marker = findings_state_marker(state, max_len=budget)
             if marker:
                 body = body.rstrip() + "\n\n" + marker
@@ -1302,6 +1669,45 @@ def main() -> int:
                 )
         except Exception as error:  # noqa: BLE001 - state is een extraatje, nooit fataal
             print(f"::warning::finding-state niet weggeschreven: {error}", file=sys.stderr)
+
+    def _cleanup_threads(posted: dict) -> None:
+        """Ruim achterhaalde eigen threads op. Nooit fataal."""
+        user = (posted or {}).get("user") or {}
+        login = user.get("login") or ""
+        if not posted_by_bot(posted):
+            print(f"(threads niet opgeruimd: review-posters type is "
+                  f"{user.get('type')!r}, geen Bot)", file=sys.stderr)
+            return
+        # Een stale (niet-verse) body kan de FULL-marker dragen terwijl de run
+        # incrementeel was; zonder had_fresh_body zou de poort dan opengaan.
+        incremental = review_is_incremental(body or "", had_fresh_body)
+        if not cleanup_allowed(keep_threads=args.keep_threads, state_ok=state_ok,
+                               review_is_incremental=incremental):
+            print("(threads niet opgeruimd: "
+                  f"keep_threads={args.keep_threads} state_ok={state_ok} "
+                  f"incremental={incremental})", file=sys.stderr)
+            return
+        if not args.since:
+            print("(threads niet opgeruimd: geen run-starttijd, dus geen "
+                  "betrouwbare grens)", file=sys.stderr)
+            return
+        # De head kan tijdens de modelcall zijn verschoven; dan hoort deze
+        # bevindingenset niet bij de threads die we nu zien.
+        try:
+            current_sha = get_pr_head_sha(repo, args.pr_number, token)
+        except Exception as error:  # noqa: BLE001
+            print(f"(threads niet opgeruimd: head niet te lezen: {error})",
+                  file=sys.stderr)
+            return
+        if head_moved(commit_sha, current_sha):
+            print(f"(threads niet opgeruimd: head verschoof van "
+                  f"{(commit_sha or '?')[:8]} naar {(current_sha or '?')[:8]})",
+                  file=sys.stderr)
+            return
+        resolve_superseded_threads(
+            repo, args.pr_number, token, state, login,
+            self_tier=comment_tier, run_started_at=args.since,
+        )
 
     # 5. POST review
     payload: dict = {"event": event}
@@ -1345,6 +1751,7 @@ def main() -> int:
                 )
                 print(result.get("html_url", "(geen url)"))
                 print("(APPROVE geweigerd; als COMMENT gepost)", file=sys.stderr)
+                _cleanup_threads(result)
                 return 0
             except RuntimeError as exc_approve:  # noqa: BLE001
                 print(f"terugval op COMMENT mislukte ook: {exc_approve}", file=sys.stderr)
@@ -1359,12 +1766,14 @@ def main() -> int:
                 )
                 print(result.get("html_url", "(geen url)"))
                 print("(inline comments overgeslagen: locaties niet in diff)", file=sys.stderr)
+                _cleanup_threads(result)
                 return 0
             except RuntimeError as exc2:  # noqa: BLE001
                 print(f"review zonder comments mislukt ook: {exc2}", file=sys.stderr)
         return 1
 
     print(result.get("html_url", "(geen url in response)"))
+    _cleanup_threads(result)
     return 0
 
 
