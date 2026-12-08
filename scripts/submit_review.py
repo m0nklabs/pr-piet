@@ -264,6 +264,25 @@ def review_is_incremental(body: str, had_fresh_body: bool) -> bool:
             or "Incremental PR Reviewer Guide" in text)
 
 
+def _parse_ts(value: str):
+    """ISO-8601 -> datetime (UTC), of None als het niet te lezen is.
+
+    Lexicografisch vergelijken werkt alleen zolang beide kanten exact
+    dezelfde vorm hebben; één `+00:00` of een fractie erbij en de uitkomst
+    klopt niet meer. Bij twijfel None -> fail-closed.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 def posted_by_bot(posted: dict | None) -> bool:
     """Is de review die we net postten door een BOT gedaan?
 
@@ -286,7 +305,6 @@ def is_second_opinion(heading: str) -> bool:
 
 def cleanup_allowed(
     *, keep_threads: bool, state_ok: bool, review_is_incremental: bool,
-    second_opinion: bool = False,
 ) -> bool:
     """Mag deze run threads opruimen?
 
@@ -334,7 +352,7 @@ def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
 
 def resolve_superseded_threads(
     repo: str, pr_number: str, token: str, state: list[dict], self_login: str,
-    self_tier: int = 1, posted_at: str = "",
+    self_tier: int = 1, run_started_at: str = "",
 ) -> None:
     """Sluit de threads die deze run achterhaald heeft. Faalt nooit hard.
 
@@ -350,12 +368,16 @@ def resolve_superseded_threads(
         threads = _fetch_open_threads(repo, pr_number, token)
         active_ids = {e.get("id") for e in state if e.get("state") == "active"}
         doomed = threads_to_resolve(threads, active_ids, self_login, self_tier)
-        # Een thread die pas NA onze eigen review ontstond kan van een parallelle
-        # run zijn; die beoordelen we niet mee (#18, concurrent cleanup).
-        if posted_at:
-            stale = {t["id"] for t in threads
-                     if t.get("created_at") and t["created_at"] >= posted_at}
-            doomed = [t for t in doomed if t not in stale]
+        # Alleen threads die al bestonden TOEN DEZE RUN BEGON, mogen beoordeeld
+        # worden. Dat dicht twee gaten in één regel: een parallelle run kan zijn
+        # verse thread niet kwijtraken, en een run waarvan de analyse op een
+        # oudere head rust sluit geen threads van nieuwer werk (#18).
+        cutoff = _parse_ts(run_started_at)
+        if cutoff is not None:
+            recent = {t["id"] for t in threads
+                      if (_parse_ts(t.get("created_at")) or datetime.max.replace(tzinfo=timezone.utc))
+                      >= cutoff}
+            doomed = [t for t in doomed if t not in recent]
         closed = 0
         for thread_id in doomed:
             try:
@@ -1082,8 +1104,8 @@ def build_inline_comments(review_data: dict, tier: int = 1) -> list:
         # eigen bevinding (bewezen op #18) en sluit hij de verkeerde tier.
         if start_line < end_line:
             comment["start_line"] = start_line
-        # Herkomstmarkering als ALLERLAATSTE regel, en de parser ankerT op het
-        # einde: anders leest hij een markering die het model citeert in zijn
+        # Herkomstmarkering als ALLERLAATSTE regel; de parser ankert op het
+        # einde. Anders leest hij een markering die het model citeert in zijn
         # eigen bevinding (bewezen op #18) en sluit hij de verkeerde tier.
         comment["body"] = f"{comment['body']}\n\n<!-- pr-piet-tier:{tier} -->"
         comments.append(comment)
@@ -1632,19 +1654,17 @@ def main() -> int:
         # Een stale (niet-verse) body kan de FULL-marker dragen terwijl de run
         # incrementeel was; zonder had_fresh_body zou de poort dan opengaan.
         incremental = review_is_incremental(body or "", had_fresh_body)
-        second = is_second_opinion(args.heading)
         if not cleanup_allowed(keep_threads=args.keep_threads, state_ok=state_ok,
-                               review_is_incremental=incremental,
-                               second_opinion=second):
+                               review_is_incremental=incremental):
             print("(threads niet opgeruimd: "
                   f"keep_threads={args.keep_threads} state_ok={state_ok} "
-                  f"incremental={incremental} second_opinion={second})",
-                  file=sys.stderr)
+                  f"incremental={incremental})", file=sys.stderr)
             return
-        posted_at = ((posted or {}).get("submitted_at")
-                     or (posted or {}).get("created_at") or "")
-        resolve_superseded_threads(repo, args.pr_number, token, state, login,
-                                   self_tier=comment_tier, posted_at=posted_at)
+        resolve_superseded_threads(
+            repo, args.pr_number, token, state, login,
+            self_tier=comment_tier,
+            run_started_at=args.since or ((posted or {}).get("submitted_at") or ""),
+        )
 
     # 5. POST review
     payload: dict = {"event": event}

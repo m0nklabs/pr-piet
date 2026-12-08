@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -427,6 +428,59 @@ class TestMarkerPlacement(unittest.TestCase):
         body = sr.build_inline_comments(data, tier=1)[0]["body"]
         self.assertLess(body.index("```"), body.index("<!-- pr-piet-tier:1 -->"))
         self.assertTrue(body.rstrip().endswith("<!-- pr-piet-tier:1 -->"))
+
+class TestTimestampHandling(unittest.TestCase):
+    def test_iso_variants_parse(self):
+        a = sr._parse_ts("2026-12-08T13:00:00Z")
+        b = sr._parse_ts("2026-12-08T13:00:00+00:00")
+        c = sr._parse_ts("2026-12-08T13:00:00.500Z")
+        self.assertEqual(a, b)
+        self.assertLess(a, c)
+
+    def test_unparseable_is_none(self):
+        for value in ("", None, "gisteren", "2026-13-40T99:99:99Z"):
+            with self.subTest(value=value):
+                self.assertIsNone(sr._parse_ts(value))
+
+
+class TestRunStartBoundary(unittest.TestCase):
+    """Alleen threads van vóór de run-start mogen beoordeeld worden.
+
+    Regressie op #18 (`Stale cleanup`): een run waarvan de analyse op een
+    oudere head rust, of een parallelle run, mag geen verse thread sluiten.
+    """
+
+    def _resolve_with(self, created_at, run_start, active=set()):
+        data = _graphql([_thread("T1", body="**[backlog] Iets**")])
+        data["repository"]["pullRequest"]["reviewThreads"]["nodes"][0][
+            "comments"]["nodes"][0]["createdAt"] = created_at
+        threads = sr.normalise_threads(data)
+        doomed = sr.threads_to_resolve(threads, active, "github-actions", 1)
+        cutoff = sr._parse_ts(run_start)
+        if cutoff is not None:
+            recent = {t["id"] for t in threads
+                      if (sr._parse_ts(t.get("created_at"))
+                          or datetime.max.replace(tzinfo=timezone.utc)) >= cutoff}
+            doomed = [t for t in doomed if t not in recent]
+        return doomed
+
+    def test_older_thread_is_closed(self):
+        self.assertEqual(self._resolve_with("2026-12-08T12:00:00Z",
+                                            "2026-12-08T13:00:00Z"), ["T1"])
+
+    def test_thread_created_after_run_start_is_spared(self):
+        self.assertEqual(self._resolve_with("2026-12-08T13:30:00Z",
+                                            "2026-12-08T13:00:00Z"), [])
+
+    def test_same_second_as_run_start_is_spared(self):
+        self.assertEqual(self._resolve_with("2026-12-08T13:00:00Z",
+                                            "2026-12-08T13:00:00Z"), [])
+
+    def test_missing_timestamp_is_spared(self):
+        self.assertEqual(self._resolve_with("", "2026-12-08T13:00:00Z"), [])
+
+    def test_without_a_cutoff_the_rule_does_not_apply(self):
+        self.assertEqual(self._resolve_with("2026-12-08T13:30:00Z", ""), ["T1"])
 
 
 if __name__ == "__main__":
