@@ -248,8 +248,29 @@ def review_is_incremental(body: str, had_fresh_body: bool) -> bool:
             or "Incremental PR Reviewer Guide" in text)
 
 
+def posted_by_bot(posted: dict | None) -> bool:
+    """Is de review die we net postten door een BOT gedaan?
+
+    Een menselijke PAT met een login die op een app-slug lijkt mag nooit
+    dezelfde opruimrechten krijgen (reviewer-collision, #18). Ontbrekend of
+    null type telt als "nee": fail-closed.
+    """
+    return (((posted or {}).get("user") or {}).get("type") or "") == "Bot"
+
+
+def is_second_opinion(heading: str) -> bool:
+    """Draait deze aanroep de tier-2 second opinion?
+
+    Een second opinion heeft zijn eigen bevindingenset en dekt niet per se wat
+    tier 1 zag. Zou die opruimen, dan sloot hij tier-1-threads waarvan de
+    bevinding alleen in die andere set voorkomt (#18).
+    """
+    return "tier 2" in (heading or "").lower()
+
+
 def cleanup_allowed(
-    *, keep_threads: bool, state_ok: bool, review_is_incremental: bool
+    *, keep_threads: bool, state_ok: bool, review_is_incremental: bool,
+    second_opinion: bool = False,
 ) -> bool:
     """Mag deze run threads opruimen?
 
@@ -258,9 +279,11 @@ def cleanup_allowed(
     - de finding-state is niet (volledig) opgebouwd: dan is "niet gevonden"
       geen bewijs van "opgelost" en zouden we alles sluiten;
     - een INCREMENTELE review dekt alleen de delta; bevindingen buiten de delta
-      zijn niet opnieuw bekeken en mogen dus niet als verdwenen gelden.
+      zijn niet opnieuw bekeken en mogen dus niet als verdwenen gelden;
+    - een SECOND OPINION (tier 2) heeft een eigen bevindingenset en mag de
+      threads van tier 1 niet beoordelen.
     """
-    if keep_threads or not state_ok or review_is_incremental:
+    if keep_threads or not state_ok or review_is_incremental or second_opinion:
         return False
     return True
 
@@ -302,17 +325,19 @@ def resolve_superseded_threads(
     eerdere ronde (repo's met required_review_thread_resolution; oelala #256
     was APPROVED en tóch niet mergebaar).
     """
-    if not self_login:
-        return
-    if not repo.partition("/")[0] or not repo.partition("/")[2]:
+    if not self_login or not repo.partition("/")[0] or not repo.partition("/")[2]:
+        print("(threads niet opgeruimd: geen login of ongeldige repo-naam)",
+              file=sys.stderr)
         return
     try:
         threads = _fetch_open_threads(repo, pr_number, token)
         active_ids = {e.get("id") for e in state if e.get("state") == "active"}
         doomed = threads_to_resolve(threads, active_ids, self_login)
+        closed = 0
         for thread_id in doomed:
             try:
                 _graphql(_RESOLVE_THREAD, token, {"threadId": thread_id})
+                closed += 1
                 print(f"(thread gesloten: {thread_id})", file=sys.stderr)
             except Exception as error:  # noqa: BLE001
                 print(f"::warning::thread {thread_id} sluiten mislukte: {error}",
@@ -322,8 +347,8 @@ def resolve_superseded_threads(
                    and _login_core(t.get("author")) == _login_core(self_login))
         # Altijd loggen, ook bij 0: een opruiming die niets doet hoort zichtbaar
         # te zijn. De vorige ronde verborg een complete no-op achter stilte.
-        print(f"(threads: {len(doomed)} opgeruimd van {ours} eigen open, "
-              f"{open_count} open totaal)", file=sys.stderr)
+        print(f"(threads: {closed} van {len(doomed)} opgeruimd, {ours} eigen "
+              f"open, {open_count} open totaal)", file=sys.stderr)
     except Exception as error:  # noqa: BLE001 - opruimen mag de review nooit kosten
         print(f"::warning::threads opruimen mislukte: {error}", file=sys.stderr)
 
@@ -1568,22 +1593,21 @@ def main() -> int:
         """Ruim achterhaalde eigen threads op. Nooit fataal."""
         user = (posted or {}).get("user") or {}
         login = user.get("login") or ""
-        # Alleen een BOT mag opruimen. Zonder deze toets zou een menselijke PAT
-        # waarvan de login op een app-slug lijkt dezelfde rechten krijgen als de
-        # bot (reviewer-collision, #18). De workflow gebruikt altijd
-        # GITHUB_TOKEN, dus dit is een extra slot op de deur.
-        if (user.get("type") or "") != "Bot":
+        if not posted_by_bot(posted):
             print(f"(threads niet opgeruimd: review-posters type is "
                   f"{user.get('type')!r}, geen Bot)", file=sys.stderr)
             return
         # Een stale (niet-verse) body kan de FULL-marker dragen terwijl de run
         # incrementeel was; zonder had_fresh_body zou de poort dan opengaan.
         incremental = review_is_incremental(body or "", had_fresh_body)
+        second = is_second_opinion(args.heading)
         if not cleanup_allowed(keep_threads=args.keep_threads, state_ok=state_ok,
-                               review_is_incremental=incremental):
+                               review_is_incremental=incremental,
+                               second_opinion=second):
             print("(threads niet opgeruimd: "
                   f"keep_threads={args.keep_threads} state_ok={state_ok} "
-                  f"incremental={incremental})", file=sys.stderr)
+                  f"incremental={incremental} second_opinion={second})",
+                  file=sys.stderr)
             return
         resolve_superseded_threads(repo, args.pr_number, token, state, login)
 

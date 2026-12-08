@@ -301,6 +301,43 @@ class TestBotIdentity(unittest.TestCase):
         self.assertEqual(
             sr.threads_to_resolve(threads, set(), "github-actions[bot]"), ["G1"])
 
+class TestPostedByBot(unittest.TestCase):
+    """Het type van de poster is de poort, niet de login.
+
+    Regressie op #18: zonder deze toets zou een menselijke PAT met een login die
+    op een app-slug lijkt dezelfde opruimrechten krijgen.
+    """
+
+    def test_bot_type_is_accepted(self):
+        self.assertTrue(sr.posted_by_bot({"user": {"login": "github-actions[bot]",
+                                                   "type": "Bot"}}))
+
+    def test_user_type_is_refused(self):
+        self.assertFalse(sr.posted_by_bot({"user": {"login": "mergify",
+                                                    "type": "User"}}))
+
+    def test_missing_or_null_type_fails_closed(self):
+        for posted in (None, {}, {"user": None}, {"user": {}}, {"user": {"type": None}}):
+            with self.subTest(posted=posted):
+                self.assertFalse(sr.posted_by_bot(posted))
+
+
+class TestSecondOpinion(unittest.TestCase):
+    """Een second opinion mag de threads van tier 1 niet beoordelen."""
+
+    def test_tier2_heading_is_recognised(self):
+        self.assertTrue(sr.is_second_opinion("PR-Piet Review (tier 2)"))
+        self.assertTrue(sr.is_second_opinion("pr-piet review (TIER 2)"))
+
+    def test_tier1_heading_is_not(self):
+        self.assertFalse(sr.is_second_opinion("PR-Piet Review (tier 1)"))
+        self.assertFalse(sr.is_second_opinion("PR Reviewer Guide"))
+
+    def test_second_opinion_blocks_cleanup(self):
+        self.assertFalse(sr.cleanup_allowed(
+            keep_threads=False, state_ok=True, review_is_incremental=False,
+            second_opinion=True))
+
 
 if __name__ == "__main__":
     unittest.main()
