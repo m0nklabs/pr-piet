@@ -82,6 +82,138 @@ def _request(method: str, url: str, token: str, payload: dict | None = None) -> 
         raise RuntimeError(f"GitHub API {exc.code} op {url}: {detail}") from exc
 
 
+GRAPHQL = f"{API}/graphql"
+
+# Een inline-comment van deze reviewer begint met de bevindingskop in bold, bv.
+# "**[verified-bug] Cap bypass**". Daarmee reconstrueer je dezelfde identiteit
+# als in de finding-state ("path::header") en kun je zien of die bevinding in
+# deze ronde nog bestaat.
+_FINDING_HEADER = re.compile(r"^\*\*(?P<header>\[[^\]]+\][^*]*)\*\*")
+
+_OPEN_THREADS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes {
+          id
+          isResolved
+          isOutdated
+          path
+          comments(first: 1) { nodes { author { login } body } }
+        }
+      }
+    }
+  }
+}
+"""
+
+_RESOLVE_THREAD = """
+mutation($threadId: ID!) {
+  resolveReviewThread(input: {threadId: $threadId}) { thread { isResolved } }
+}
+"""
+
+
+def _graphql(query: str, token: str, variables: dict | None = None) -> dict:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "pr-piet",
+        "Content-Type": "application/json",
+    }
+    data = json.dumps({"query": query, "variables": variables or {}}).encode("utf-8")
+    req = urllib.request.Request(GRAPHQL, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.load(resp)
+    if payload.get("errors"):
+        raise RuntimeError(f"GitHub GraphQL: {payload['errors'][:2]}")
+    return payload.get("data") or {}
+
+
+def normalise_threads(data: dict) -> list[dict]:
+    """GraphQL-antwoord -> lijst met wat we nodig hebben (testbaar zonder net)."""
+    threads = (((data.get("repository") or {}).get("pullRequest") or {})
+               .get("reviewThreads") or {}).get("nodes") or []
+    out = []
+    for thread in threads:
+        comments = (thread.get("comments") or {}).get("nodes") or []
+        first = comments[0] if comments else {}
+        body = (first.get("body") or "").strip()
+        author = ((first.get("author") or {}).get("login") or "")
+        match = _FINDING_HEADER.match(body)
+        header = match.group("header").strip() if match else ""
+        out.append({
+            "id": thread.get("id") or "",
+            "resolved": bool(thread.get("isResolved")),
+            "outdated": bool(thread.get("isOutdated")),
+            "path": thread.get("path") or "",
+            "author": author,
+            "finding_id": f"{thread.get('path') or ''}::{header}" if header else "",
+        })
+    return out
+
+
+def threads_to_resolve(threads: list[dict], active_ids: set[str], self_login: str) -> list[str]:
+    """Welke van ONZE open threads deze ronde achterhaald zijn.
+
+    Twee gronden, beide controleerbaar:
+    - de thread hangt aan een regel die niet meer in de diff staat (outdated);
+    - de bevinding komt in deze ronde niet meer voor (id niet in active_ids).
+
+    Nooit een thread van iemand anders, nooit een thread zonder herkenbare
+    bevindingskop (dan weten we niet wat we sluiten), en nooit iets dat al
+    dicht is.
+    """
+    doomed: list[str] = []
+    if not self_login:
+        return doomed
+    for thread in threads:
+        if thread.get("resolved") or not thread.get("id"):
+            continue
+        if thread.get("author") != self_login:
+            continue
+        if thread.get("outdated"):
+            doomed.append(thread["id"])
+            continue
+        finding_id = thread.get("finding_id") or ""
+        if finding_id and finding_id not in active_ids:
+            doomed.append(thread["id"])
+    return doomed
+
+
+def resolve_superseded_threads(
+    repo: str, pr_number: str, token: str, state: list[dict], self_login: str
+) -> None:
+    """Sluit de threads die deze run achterhaald heeft. Faalt nooit hard.
+
+    Zonder dit blijft een goedgekeurde PR geblokkeerd door threads van een
+    eerdere ronde (repo's met required_review_thread_resolution; oelala #256
+    was APPROVED en tóch niet mergebaar).
+    """
+    if not self_login:
+        return
+    owner, _, name = repo.partition("/")
+    if not owner or not name:
+        return
+    try:
+        data = _graphql(_OPEN_THREADS_QUERY, token,
+                        {"owner": owner, "name": name, "number": int(pr_number)})
+        threads = normalise_threads(data)
+        active_ids = {e.get("id") for e in state if e.get("state") == "active"}
+        doomed = threads_to_resolve(threads, active_ids, self_login)
+        for thread_id in doomed:
+            try:
+                _graphql(_RESOLVE_THREAD, token, {"threadId": thread_id})
+                print(f"(thread gesloten: {thread_id})", file=sys.stderr)
+            except Exception as error:  # noqa: BLE001
+                print(f"::warning::thread {thread_id} sluiten mislukte: {error}", file=sys.stderr)
+        if doomed:
+            print(f"(threads opgeruimd: {len(doomed)} van {len(threads)} open)", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - opruimen mag de review nooit kosten
+        print(f"::warning::threads opruimen mislukte: {error}", file=sys.stderr)
+
+
 def fetch_issue_comments(repo: str, pr_number: str, token: str) -> list:
     comments: list = []
     page = 1
@@ -907,6 +1039,12 @@ def main() -> int:
     parser.add_argument("--review-json", help="pr-agent output-JSON bestand")
     parser.add_argument("--heading", default="PR Reviewer Guide",
                         help="heading van de pr-agent review-comment (fallback body)")
+    parser.add_argument(
+        "--keep-threads",
+        action="store_true",
+        help="Laat bestaande review-threads open (standaard worden eigen, "
+             "achterhaalde threads gesloten).",
+    )
     parser.add_argument("--since", help="ISO-timestamp: alleen comments hierna")
     parser.add_argument("--suggestions-heading", default="PR Code Suggestions",
                         help="heading van de pr-agent /improve-comment (code suggestions)")
@@ -1271,6 +1409,7 @@ def main() -> int:
     # een fallback-body herhaalt oude tekst en zou de state vervuilen.
     if body and review_data is not None:
         try:
+            state: list[dict] = []
             previous_state = latest_findings_state(repo, args.pr_number, token)
             try:
                 pr_paths = set(get_added_lines_per_file(repo, args.pr_number, token))
@@ -1302,6 +1441,13 @@ def main() -> int:
                 )
         except Exception as error:  # noqa: BLE001 - state is een extraatje, nooit fataal
             print(f"::warning::finding-state niet weggeschreven: {error}", file=sys.stderr)
+
+    def _cleanup_threads(posted: dict) -> None:
+        """Ruim achterhaalde eigen threads op. Nooit fataal."""
+        if args.keep_threads:
+            return
+        login = ((posted or {}).get("user") or {}).get("login") or ""
+        resolve_superseded_threads(repo, args.pr_number, token, state, login)
 
     # 5. POST review
     payload: dict = {"event": event}
@@ -1345,6 +1491,7 @@ def main() -> int:
                 )
                 print(result.get("html_url", "(geen url)"))
                 print("(APPROVE geweigerd; als COMMENT gepost)", file=sys.stderr)
+                _cleanup_threads(result)
                 return 0
             except RuntimeError as exc_approve:  # noqa: BLE001
                 print(f"terugval op COMMENT mislukte ook: {exc_approve}", file=sys.stderr)
@@ -1359,12 +1506,14 @@ def main() -> int:
                 )
                 print(result.get("html_url", "(geen url)"))
                 print("(inline comments overgeslagen: locaties niet in diff)", file=sys.stderr)
+                _cleanup_threads(result)
                 return 0
             except RuntimeError as exc2:  # noqa: BLE001
                 print(f"review zonder comments mislukt ook: {exc2}", file=sys.stderr)
         return 1
 
     print(result.get("html_url", "(geen url in response)"))
+    _cleanup_threads(result)
     return 0
 
 
