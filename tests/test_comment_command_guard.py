@@ -225,38 +225,47 @@ class TestNoInlineCommentBody(unittest.TestCase):
         for run in flagged:
             self.assertIn("${COMMENT_BODY:-}", run,
                           "de body moet via env komen")
-            # Woord-splitsen met read: geen glob, geen exec, en tolerant voor
-            # leidende spaties en dubbele spaties (bevinding op #20).
-            self.assertIn('read -r cmd flag', run)
-            self.assertIn('"/review"|"/review2")', run)
+            # Token-scan over de hele body: over-detecteren is veilig,
+            # onder-detecteren niet (bevindingen op #20).
+            self.assertIn("grep -qE", run)
+            self.assertIn('(^|[[:space:]])-i([[:space:]]|$)', run)
 
-    def test_the_flag_survives_awkward_spacing(self):
-        """Een gemiste -i laat een DELTA-review als volledig opruimen."""
+    def test_the_flag_survives_every_command_shape(self):
+        """Een gemiste -i laat een DELTA-review als volledig opruimen.
+
+        Daarom een token-scan over de hele body in plaats van een
+        eerste-regel-parse: over-detecteren is veilig (niet opruimen),
+        onder-detecteren is fout (#20).
+        """
         import subprocess
         run = next(r for r in [
             step.get("run") or ""
             for spec in (self._workflow().get("jobs") or {}).values()
             for step in spec.get("steps") or []
         ] if 'incremental_flag="--incremental"' in r)
-        block = run[run.index("first_line=$("):run.index("--pr-number")]
-        script = "incremental_flag=\"\"\n" + block + '\nprintf "%s" "$incremental_flag"'
-        for body, expected in (
+        block = run[run.index('if printf'):run.index("--pr-number")]
+        script = 'incremental_flag=""\n' + block + '\nprintf "%s" "$incremental_flag"'
+        cases = (
             ("/review -i", "--incremental"),
-            ("  /review -i", "--incremental"),
-            ("/review  -i", "--incremental"),
-            ("\n/review -i", "--incremental"),
-            ("\x0b/review -i", "--incremental"),   # VT: read splitst daar niet op
+            ("/review2 -i", "--incremental"),
             ("/review=z-ai/glm-5.3 -i", "--incremental"),
             ("/review2=moonshotai/kimi-k3 -i", "--incremental"),
+            ("  /review -i", "--incremental"),
+            ("/review -i\r", "--incremental"),        # trailing CR
+            ("/review\n-i", "--incremental"),          # -i op een latere regel
+            ("\x0b/review -i", "--incremental"),       # VT
             ("/review", ""),
             ("non-issue", ""),
             ("/review $(echo -i)", ""),
-            ("/review -i $(echo PWNED >&2)", "--incremental"),
-        ):
+            ("/review -i $(touch /tmp/pr-piet-canary-x)", "--incremental"),
+        )
+        for body, expected in cases:
             with self.subTest(body=body):
                 out = subprocess.run(
                     ["bash", "-c", script], capture_output=True, text=True,
                     env={"PATH": "/usr/bin:/bin", "COMMENT_BODY": body},
                 )
                 self.assertEqual(out.stdout, expected, out.stderr)
-                self.assertNotIn("PWNED", out.stderr, "de body voert iets uit")
+                self.assertNotIn("PWNED", out.stderr)
+        self.assertFalse(__import__("pathlib").Path("/tmp/pr-piet-canary-x").exists(),
+                         "de body voerde een commando uit")

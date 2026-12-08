@@ -597,25 +597,19 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$EVENT_ACTION" = "synchronize" ]; then
             incremental_flag="--incremental"
           fi
-          # Eerste regel van de comment, UITSLUITEND via env: een comment-body
-          # mag nooit in het script geinterpoleerd worden -- $(...) zou dan
-          # uitvoeren met de rechten van deze job (bevinding op #20).
-          # Zelfde regel als de guard: de eerste NIET-lege regel, en
-          # word-splitsen met `read` (geen glob, geen exec). Zo faalt dit niet
-          # open op "  /review -i" of "/review  -i" (bevinding op #20): een
-          # gemiste -i zou een DELTA-review als volledig laten opruimen.
-          first_line=$(printf '%s\n' "${COMMENT_BODY:-}" | grep -m1 -v '^[[:space:]]*$' || true)
-          # Leidende whitespace weg met bash' eigen [[:space:]] (dat dekt ook
-          # VT/FF/CR, die `read` niet als scheidingsteken kent).
-          first_line="${first_line#"${first_line%%[![:space:]]*}"}"
-          read -r cmd flag _rest <<< "$first_line"
-          # Een model-override hoort bij het commando: "/review=<model> -i"
-          # moet hetzelfde gelden als "/review -i" (bevinding op #20).
-          cmd="${cmd%%=*}"
-          case "$cmd" in
-            "/review"|"/review2")
-              [ "$flag" = "-i" ] && incremental_flag="--incremental" ;;
-          esac
+          # De body komt UITSLUITEND via env: een geinterpoleerde comment-body
+          # laat $(...) uitvoeren met de rechten van deze job (bevinding #20).
+          # "-i" ALS LOS TOKEN ergens in de comment => incrementeel.
+          # Over-detecteren is hier de veilige richting: dan ruimen we niet op.
+          # Onder-detecteren is fout: dan geldt een delta-review als volledig en
+          # sluit de opruiming threads met een halve bevindingenset (#20).
+          # Daarom geen fijnmazige eerste-regel-parse maar een token-scan over
+          # de hele body, met CR/LF eerst naar spaties. De body gaat via env en
+          # wordt alleen GEMATCHT, nooit uitgevoerd.
+          if printf '%s' "${COMMENT_BODY:-}" | tr '\r\n' '  ' \
+               | grep -qE '(^|[[:space:]])-i([[:space:]]|$)'; then
+            incremental_flag="--incremental"
+          fi
           python3 pr-piet/scripts/submit_review.py \
             --pr-number "${{ inputs.pr_number }}" \
             --heading "PR-Piet Review (tier 1)" \
