@@ -384,6 +384,7 @@ def resolve_superseded_threads(
         }
         doomed = [t for t in doomed if t not in recent]
 
+        closed = 0
         for thread_id in doomed:
             try:
                 _graphql(_RESOLVE_THREAD, token, {"threadId": thread_id})

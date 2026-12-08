@@ -506,6 +506,56 @@ class TestRunStartBoundary(unittest.TestCase):
             [],
         )
 
+class TestSummaryLine(unittest.TestCase):
+    """De samenvattingsregel moet echt verschijnen, en kloppen.
+
+    Regressie op #18: `closed` was niet geinitialiseerd, dus elke opruiming
+    sloeg een uitzondering in en de samenvatting kwam nooit in de log. De
+    suite bleef groen omdat alleen naar de mutaties werd gekeken.
+    """
+
+    def _run_capture(self, created_at, run_start, fail=False):
+        import contextlib
+        import io
+        node = _thread("T1", body="**[backlog] Iets**")
+        node["comments"]["nodes"][0]["createdAt"] = created_at
+        sent = []
+
+        def fake(query, token, variables=None):
+            if "resolveReviewThread" in query:
+                sent.append(variables["threadId"])
+                if fail:
+                    raise RuntimeError("mutation geweigerd")
+                return {}
+            return _graphql([node])
+
+        original = sr._graphql
+        sr._graphql = fake
+        self.addCleanup(setattr, sr, "_graphql", original)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            sr.resolve_superseded_threads(
+                "m0nklabs/pr-piet", "18", "t", [], "github-actions",
+                self_tier=1, run_started_at=run_start)
+        return sent, err.getvalue()
+
+    def test_summary_is_printed_and_counts_the_close(self):
+        sent, err = self._run_capture("2026-12-08T12:00:00Z", "2026-12-08T13:00:00Z")
+        self.assertEqual(sent, ["T1"])
+        self.assertIn("(threads: 1 van 1 opgeruimd", err)
+
+    def test_summary_reports_zero_honestly(self):
+        sent, err = self._run_capture("2026-12-08T13:30:00Z", "2026-12-08T13:00:00Z")
+        self.assertEqual(sent, [])
+        self.assertIn("(threads: 0 van 0 opgeruimd", err)
+
+    def test_a_failed_mutation_is_not_counted_as_closed(self):
+        sent, err = self._run_capture("2026-12-08T12:00:00Z", "2026-12-08T13:00:00Z",
+                                      fail=True)
+        self.assertEqual(sent, ["T1"], "de mutatie is wel geprobeerd")
+        self.assertIn("(threads: 0 van 1 opgeruimd", err)
+        self.assertIn("sluiten mislukte", err)
+
 
 if __name__ == "__main__":
     unittest.main()
