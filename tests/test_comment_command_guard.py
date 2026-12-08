@@ -223,5 +223,35 @@ class TestNoInlineCommentBody(unittest.TestCase):
         flagged = [r for r in runs if 'incremental_flag="--incremental"' in r]
         self.assertTrue(flagged, "de incrementele vlag wordt niet meer gezet")
         for run in flagged:
-            self.assertIn("${COMMENT_BODY:-}", run)
-            self.assertIn('"/review -i"', run, "de -i-test moet geankerd zijn")
+            self.assertIn("${COMMENT_BODY:-}", run,
+                          "de body moet via env komen")
+            # Woord-splitsen met read: geen glob, geen exec, en tolerant voor
+            # leidende spaties en dubbele spaties (bevinding op #20).
+            self.assertIn('read -r cmd flag', run)
+            self.assertIn('"/review"|"/review2")', run)
+
+    def test_the_flag_survives_awkward_spacing(self):
+        """Een gemiste -i laat een DELTA-review als volledig opruimen."""
+        import subprocess
+        run = next(r for r in [
+            step.get("run") or ""
+            for spec in (self._workflow().get("jobs") or {}).values()
+            for step in spec.get("steps") or []
+        ] if 'incremental_flag="--incremental"' in r)
+        block = run[run.index("first_line=$("):run.index("--pr-number")]
+        script = "incremental_flag=\"\"\n" + block + '\nprintf "%s" "$incremental_flag"'
+        for body, expected in (
+            ("/review -i", "--incremental"),
+            ("  /review -i", "--incremental"),
+            ("/review  -i", "--incremental"),
+            ("\n/review -i", "--incremental"),
+            ("/review", ""),
+            ("non-issue", ""),
+            ("/review $(echo -i)", ""),
+        ):
+            with self.subTest(body=body):
+                out = subprocess.run(
+                    ["bash", "-c", script], capture_output=True, text=True,
+                    env={"PATH": "/usr/bin:/bin", "COMMENT_BODY": body},
+                )
+                self.assertEqual(out.stdout, expected, out.stderr)
