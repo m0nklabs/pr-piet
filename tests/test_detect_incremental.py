@@ -1,0 +1,69 @@
+"""Tests voor de incrementeel-detector (pr-piet#20).
+
+De detector moet minstens alles herkennen wat de fork als `-i` ziet. Over-
+detecteren is veilig (niet opruimen); onder-detecteren niet.
+"""
+
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+
+import detect_incremental as di  # noqa: E402
+
+
+class TestIsIncremental(unittest.TestCase):
+    def test_documented_forms_are_detected(self):
+        for body in (
+            "/review -i",
+            "/review2 -i",
+            "/review=z-ai/glm-5.3 -i",
+            "/review2=moonshotai/kimi-k3 -i",
+            "  /review -i",
+            "/review  -i",
+            "/review -i\r",
+            "/review\n-i",
+            "\x0b/review -i",
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(di.is_incremental(body))
+
+    def test_the_shlex_forms_the_fork_accepts(self):
+        # De fork shlex't: "-i" en \-i worden daar een echt argument.
+        for body in ('/review "-i"', "/review \\-i"):
+            with self.subTest(body=body):
+                self.assertTrue(di.is_incremental(body))
+
+    def test_single_quoted_flag_is_not_an_argument(self):
+        # De fork pre-escapet ' en ziet dan literal "'-i'" -- dus niet.
+        self.assertFalse(di.is_incremental("/review '-i'"))
+
+    def test_over_detection_is_accepted(self):
+        # Unicode-spaties en proza: de fork ziet geen -i, wij wel. Veilig.
+        for body in ("/review\u00a0-i", "/review \u2009-i", "De -i vlag werkt zo"):
+            with self.subTest(body=body):
+                self.assertTrue(di.is_incremental(body))
+
+    def test_plain_reviews_are_not_incremental(self):
+        for body in ("", "/review", "non-issue", "/review $(echo -i)", "non" + "-i"):
+            with self.subTest(body=body):
+                self.assertFalse(di.is_incremental(body))
+
+    def test_main_reads_the_environment(self):
+        import os
+        old = os.environ.get("COMMENT_BODY")
+        os.environ["COMMENT_BODY"] = "/review -i"
+        try:
+            self.assertEqual(di.main(["x"]), 0)
+            os.environ["COMMENT_BODY"] = "/review"
+            self.assertEqual(di.main(["x"]), 1)
+        finally:
+            if old is None:
+                os.environ.pop("COMMENT_BODY", None)
+            else:
+                os.environ["COMMENT_BODY"] = old
+
+
+if __name__ == "__main__":
+    unittest.main()

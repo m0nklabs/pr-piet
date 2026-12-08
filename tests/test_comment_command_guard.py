@@ -10,6 +10,7 @@ Run: python3 -m unittest tests.test_comment_command_guard -v
 
 from __future__ import annotations
 
+import pathlib
 import sys
 import unittest
 from pathlib import Path
@@ -227,9 +228,8 @@ class TestNoInlineCommentBody(unittest.TestCase):
                              "de body mag niet inline staan")
             # Token-scan over de hele body: over-detecteren is veilig,
             # onder-detecteren niet (bevindingen op #20).
-            # Dezelfde splitser als pr-agent: python's str.split().
-            self.assertIn("os.environ.get(\"COMMENT_BODY\"", run)
-            self.assertIn('.split()', run)
+            # De detector volgt shlex EN str.split van de fork.
+            self.assertIn("detect_incremental.py", run)
 
     def test_the_flag_survives_every_command_shape(self):
         """Een gemiste -i laat een DELTA-review als volledig opruimen.
@@ -244,7 +244,12 @@ class TestNoInlineCommentBody(unittest.TestCase):
             for spec in (self._workflow().get("jobs") or {}).values()
             for step in spec.get("steps") or []
         ] if 'incremental_flag="--incremental"' in r)
-        block = run[run.index('if python3 -c'):run.index("--pr-number")]
+        block = run[run.index('if python3 '):run.index("--pr-number")]
+        # In de workflow staat de clone als pr-piet/ in de workspace; in de test
+        # wijst hetzelfde script naar onze eigen checkout.
+        root = pathlib.Path(__file__).resolve().parents[1]
+        block = block.replace("pr-piet/scripts/detect_incremental.py",
+                              str(root / "scripts/detect_incremental.py"))
         script = 'incremental_flag=""\n' + block + '\nprintf "%s" "$incremental_flag"'
         cases = (
             ("/review -i", "--incremental"),

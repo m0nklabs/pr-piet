@@ -606,7 +606,7 @@ jobs:
           # Over-detecteren is de veilige richting (niet opruimen);
           # onder-detecteren laat een delta-review als volledig gelden (#20).
           # De body komt via env en wordt alleen gesplitst, nooit uitgevoerd.
-          if python3 -c 'import os, sys; sys.exit(0 if "-i" in os.environ.get("COMMENT_BODY", "").split() else 1)' 2>/dev/null; then
+          if python3 pr-piet/scripts/detect_incremental.py; then
             incremental_flag="--incremental"
           fi
           python3 pr-piet/scripts/submit_review.py \
