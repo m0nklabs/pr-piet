@@ -542,7 +542,7 @@ class TestSummaryLine(unittest.TestCase):
     def test_summary_is_printed_and_counts_the_close(self):
         sent, err = self._run_capture("2026-12-08T12:00:00Z", "2026-12-08T13:00:00Z")
         self.assertEqual(sent, ["T1"])
-        self.assertIn("(threads: 1 van 1 opgeruimd", err)
+        self.assertIn("(threads: 1 van 1 opgeruimd, 0 eigen open, 0 open totaal", err)
 
     def test_summary_reports_zero_honestly(self):
         sent, err = self._run_capture("2026-12-08T13:30:00Z", "2026-12-08T13:00:00Z")

@@ -398,8 +398,12 @@ def resolve_superseded_threads(
                    and _login_core(t.get("author")) == _login_core(self_login))
         # Altijd loggen, ook bij 0: een opruiming die niets doet hoort zichtbaar
         # te zijn. De vorige ronde verborg een complete no-op achter stilte.
-        print(f"(threads: {closed} van {len(doomed)} opgeruimd, {ours} eigen "
-              f"open, {open_count} open totaal)", file=sys.stderr)
+        # De tellingen komen uit de momentopname van vóór het sluiten; zonder
+        # deze correctie meldt de regel "1 opgeruimd, 1 eigen open" voor
+        # dezelfde thread (bevinding op #18).
+        print(f"(threads: {closed} van {len(doomed)} opgeruimd, "
+              f"{max(0, ours - closed)} eigen open, "
+              f"{max(0, open_count - closed)} open totaal)", file=sys.stderr)
     except Exception as error:  # noqa: BLE001 - opruimen mag de review nooit kosten
         print(f"::warning::threads opruimen mislukte: {error}", file=sys.stderr)
 
