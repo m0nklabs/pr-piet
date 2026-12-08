@@ -88,6 +88,10 @@ GRAPHQL = f"{API}/graphql"
 # "**[verified-bug] Cap bypass**". Daarmee reconstrueer je dezelfde identiteit
 # als in de finding-state ("path::header") en kun je zien of die bevinding in
 # deze ronde nog bestaat.
+# De drie classificaties die de prompt elke key-issue laat beginnen.
+_FINDING_TAGS = ("[verified-bug]", "[hypothetical]", "[backlog]")
+
+
 def _thread_header(body: str) -> str:
     """De bevindingskop uit de eerste regel van een inline comment.
 
@@ -103,7 +107,12 @@ def _thread_header(body: str) -> str:
     first = text.splitlines()[0].strip()
     if len(first) <= 4 or not first.startswith("**") or not first.endswith("**"):
         return ""
-    return first[2:-2].strip()
+    header = first[2:-2].strip()
+    # Alleen een echte bevindingskop telt. Zonder deze allowlist zou een
+    # vetgedrukte kop van een ander soort thread ("**Suggestion:**", zie
+    # build_suggestion_comments) als bevinding gelden, nooit in de actieve set
+    # staan en dus gesloten worden (blocking bevinding op #18).
+    return header if header.startswith(_FINDING_TAGS) else ""
 
 
 _OPEN_THREADS_QUERY = """
@@ -215,6 +224,19 @@ def threads_to_resolve(
     return doomed
 
 
+def review_is_incremental(body: str, had_fresh_body: bool) -> bool:
+    """Dekt deze review alleen de delta (of is de body niet eens vers)?
+
+    Een stale body kan de FULL-marker dragen terwijl de run incrementeel was,
+    dus `not had_fresh_body` telt zelfstandig als "niet de hele PR bekeken".
+    """
+    if not had_fresh_body:
+        return True
+    text = body or ""
+    return ("pr-agent:review:incremental" in text
+            or "Incremental PR Reviewer Guide" in text)
+
+
 def cleanup_allowed(
     *, keep_threads: bool, state_ok: bool, review_is_incremental: bool
 ) -> bool:
@@ -239,10 +261,21 @@ def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
     threads = normalise_threads(data)
     page = (((data.get("repository") or {}).get("pullRequest") or {})
             .get("reviewThreads") or {}).get("pageInfo") or {}
+    seen_cursors: set[str] = set()
+    pages = 1
     while page.get("hasNextPage"):
+        cursor = page.get("endCursor") or ""
+        # Zonder deze twee remmen zou een API die hasNextPage blijft zeggen
+        # met een gelijke cursor eindeloos doorlopen (bevinding op #18).
+        if not cursor or cursor in seen_cursors or pages >= 20:
+            print("::warning::thread-paginering afgebroken (cursor/paginacap)",
+                  file=sys.stderr)
+            break
+        seen_cursors.add(cursor)
+        pages += 1
         data = _graphql(_OPEN_THREADS_QUERY, token,
                         {"owner": owner, "name": name, "number": int(pr_number),
-                         "after": page.get("endCursor")})
+                         "after": cursor})
         threads.extend(normalise_threads(data))
         page = (((data.get("repository") or {}).get("pullRequest") or {})
                 .get("reviewThreads") or {}).get("pageInfo") or {}
@@ -1522,10 +1555,7 @@ def main() -> int:
         login = ((posted or {}).get("user") or {}).get("login") or ""
         # Een stale (niet-verse) body kan de FULL-marker dragen terwijl de run
         # incrementeel was; zonder had_fresh_body zou de poort dan opengaan.
-        incremental = (not had_fresh_body) or (
-            "pr-agent:review:incremental" in (body or "")
-            or "Incremental PR Reviewer Guide" in (body or "")
-        )
+        incremental = review_is_incremental(body or "", had_fresh_body)
         if not cleanup_allowed(keep_threads=args.keep_threads, state_ok=state_ok,
                                review_is_incremental=incremental):
             print("(threads niet opgeruimd: "

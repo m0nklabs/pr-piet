@@ -183,6 +183,92 @@ class TestHeaderParsing(unittest.TestCase):
         self.assertEqual(sr.threads_to_resolve(threads, {threads[0]["finding_id"]},
                                                "github-actions"), [])
 
+class TestTagAllowlist(unittest.TestCase):
+    """Alleen echte bevindingskoppen tellen, niet elke vetgedrukte regel.
+
+    Regressie op #18: `**Suggestion:**` (uit build_suggestion_comments) zou als
+    bevindingskop gelden, nooit in de actieve set staan en dus gesloten worden.
+    """
+
+    def test_the_three_tags_are_accepted(self):
+        for tag in ("[verified-bug]", "[hypothetical]", "[backlog]"):
+            with self.subTest(tag=tag):
+                self.assertEqual(sr._thread_header(f"**{tag} Kop**\ntekst"), f"{tag} Kop")
+
+    def test_other_bold_headings_are_refused(self):
+        for body in ("**Suggestion:**\ncode", "**Samenvatting**", "**Note:** x**"):
+            with self.subTest(body=body):
+                self.assertEqual(sr._thread_header(body), "")
+
+    def test_a_suggestion_thread_is_never_resolved(self):
+        threads = sr.normalise_threads(_graphql([
+            _thread("S1", body="**Suggestion:**\ngebruik x in plaats van y")]))
+        self.assertEqual(sr.threads_to_resolve(threads, set(), "github-actions"), [])
+
+
+class TestPagination(unittest.TestCase):
+    """De cursor-loop moet doorlopen én stoppen (geen waarschuwing als 'fix')."""
+
+    def _patch(self, pages):
+        original = sr._graphql
+        calls = {"n": 0}
+
+        def fake(query, token, variables=None):
+            index = calls["n"]
+            calls["n"] += 1
+            return pages[min(index, len(pages) - 1)]
+
+        sr._graphql = fake
+        self.addCleanup(setattr, sr, "_graphql", original)
+        return calls
+
+    @staticmethod
+    def _page(ids, more, cursor=None):
+        return {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": more, "endCursor": cursor},
+            "nodes": [_thread(i, outdated=True) for i in ids],
+        }}}}
+
+    def test_two_pages_are_combined(self):
+        self._patch([self._page(["A", "B"], True, "c1"), self._page(["C"], False)])
+        threads = sr._fetch_open_threads("m0nklabs/pr-piet", "18", "t")
+        self.assertEqual([t["id"] for t in threads], ["A", "B", "C"])
+
+    def test_single_page_needs_one_call(self):
+        calls = self._patch([self._page(["A"], False)])
+        sr._fetch_open_threads("m0nklabs/pr-piet", "18", "t")
+        self.assertEqual(calls["n"], 1)
+
+    def test_a_repeating_cursor_does_not_loop(self):
+        """De rem zit op de cursor, niet op het aantal threads.
+
+        Een API die hasNextPage blijft zeggen met dezelfde cursor mag niet
+        eindeloos doorlopen; dat dezelfde pagina dan twee keer binnenkomt is
+        het gevolg van de rem, niet een fout die de test moet afkeuren.
+        """
+        page = self._page(["A"], True, "same")
+        calls = self._patch([page])
+        sr._fetch_open_threads("m0nklabs/pr-piet", "18", "t")
+        self.assertLessEqual(calls["n"], 2, "mag niet blijven doorgaan")
+
+    def test_missing_cursor_stops(self):
+        calls = self._patch([self._page(["A"], True, None)])
+        sr._fetch_open_threads("m0nklabs/pr-piet", "18", "t")
+        self.assertEqual(calls["n"], 1)
+
+
+class TestIncrementalGate(unittest.TestCase):
+    def test_full_fresh_review_is_allowed(self):
+        self.assertFalse(sr.review_is_incremental("## PR-Piet review", True))
+
+    def test_incremental_marker_blocks(self):
+        self.assertTrue(sr.review_is_incremental(
+            "<!-- pr-agent:review:incremental -->", True))
+        self.assertTrue(sr.review_is_incremental("## Incremental PR Reviewer Guide", True))
+
+    def test_stale_body_blocks_even_when_it_looks_full(self):
+        self.assertTrue(sr.review_is_incremental("## PR-Piet review", False))
+
 
 if __name__ == "__main__":
     unittest.main()
