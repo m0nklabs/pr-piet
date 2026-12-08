@@ -88,6 +88,9 @@ GRAPHQL = f"{API}/graphql"
 # "**[verified-bug] Cap bypass**". Daarmee reconstrueer je dezelfde identiteit
 # als in de finding-state ("path::header") en kun je zien of die bevinding in
 # deze ronde nog bestaat.
+# Herkomstmarkering in een inline comment (onzichtbaar in de gerenderde review).
+_THREAD_TIER = re.compile(r"<!--\s*pr-piet-tier:(?P<tier>[12])\s*-->")
+
 # De drie classificaties die de prompt elke key-issue laat beginnen.
 _FINDING_TAGS = ("[verified-bug]", "[hypothetical]", "[backlog]")
 
@@ -171,6 +174,8 @@ def normalise_threads(data: dict) -> list[dict]:
         # Alleen op de [bot]-suffix afgaan is niet genoeg: `mergify` bestaat als
         # gebruikersnaam én als app-slug (bevinding op #18).
         is_bot = (author_obj.get("__typename") or "") == "Bot"
+        tier_match = _THREAD_TIER.search(body)
+        tier = int(tier_match.group(1)) if tier_match else None
         header = _thread_header(body)
         out.append({
             "id": thread.get("id") or "",
@@ -179,6 +184,7 @@ def normalise_threads(data: dict) -> list[dict]:
             "path": thread.get("path") or "",
             "author": author,
             "is_bot": is_bot,
+            "tier": tier,
             # Zelfde identiteit als de finding-state: _finding_key hasht te
             # lange keys, dus een rauwe f-string zou daar nooit op matchen.
             "finding_id": _finding_key(
@@ -200,7 +206,8 @@ def _login_core(login: str) -> str:
 
 
 def threads_to_resolve(
-    threads: list[dict], active_ids: set[str], self_login: str
+    threads: list[dict], active_ids: set[str], self_login: str,
+    self_tier: int = 1,
 ) -> list[str]:
     """Welke van ONZE open threads deze ronde achterhaald zijn.
 
@@ -221,6 +228,14 @@ def threads_to_resolve(
         if not thread.get("is_bot"):
             continue  # een mens met dezelfde login is niet ons
         if _login_core(thread.get("author")) != me:
+            continue
+        # Een thread van een andere tier heeft een andere bevindingenset; die
+        # beoordelen we niet. Ongemarkeerde threads zijn van vóór deze fix en
+        # tellen als tier 1 (de enige tier die ooit automatisch liep).
+        thread_tier = thread.get("tier")
+        if thread_tier is not None and thread_tier != self_tier:
+            continue
+        if thread_tier is None and self_tier != 1:
             continue
         finding_id = thread.get("finding_id") or ""
         if not finding_id:
@@ -317,7 +332,8 @@ def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
 
 
 def resolve_superseded_threads(
-    repo: str, pr_number: str, token: str, state: list[dict], self_login: str
+    repo: str, pr_number: str, token: str, state: list[dict], self_login: str,
+    self_tier: int = 1,
 ) -> None:
     """Sluit de threads die deze run achterhaald heeft. Faalt nooit hard.
 
@@ -332,7 +348,7 @@ def resolve_superseded_threads(
     try:
         threads = _fetch_open_threads(repo, pr_number, token)
         active_ids = {e.get("id") for e in state if e.get("state") == "active"}
-        doomed = threads_to_resolve(threads, active_ids, self_login)
+        doomed = threads_to_resolve(threads, active_ids, self_login, self_tier)
         closed = 0
         for thread_id in doomed:
             try:
@@ -1022,7 +1038,7 @@ def render_review_body(
     return "\n".join(lines).rstrip()
 
 
-def build_inline_comments(review_data: dict) -> list:
+def build_inline_comments(review_data: dict, tier: int = 1) -> list:
     """Vertaal key-issues naar comments[] voor de reviews API.
 
     Gebruikt de nieuwe-lijn-nummering (line/side RIGHT) — robuuster dan
@@ -1050,6 +1066,10 @@ def build_inline_comments(review_data: dict) -> list:
         if not path or not content or start_line < 1 or end_line < start_line:
             continue
         body = f"**{header}**\n\n{content}" if header != "Issue" else content
+        # Onzichtbare herkomst: welke tier opende deze thread? Zonder dit kon een
+        # volledige tier-1-review de threads van een second opinion sluiten
+        # omdat die zijn bevindingen niet herhaalt (#18).
+        body = f"{body}\n\n<!-- pr-piet-tier:{tier} -->"
         comment = {"path": path, "line": end_line, "side": "RIGHT", "body": body}
         fix = (issue.get("suggested_fix") or "").strip()
         if fix:
@@ -1366,7 +1386,9 @@ def main() -> int:
 
     # 2. Inline comments uit de JSON (key-issues, evt. met suggested_fix-fences
     # in single-call-modus) + /improve-suggesties (2-call-modus).
-    comments = build_inline_comments(review_data) if review_data else []
+    comment_tier = 2 if is_second_opinion(args.heading) else 1
+    comments = (build_inline_comments(review_data, tier=comment_tier)
+                if review_data else [])
     # Haal de diff (pad -> toegevoegde regels) op voor de resolvable-filter
     # hieronder (GitHub 422 "Line could not be resolved" anders).
     added_lines: dict = {}
@@ -1609,7 +1631,8 @@ def main() -> int:
                   f"incremental={incremental} second_opinion={second})",
                   file=sys.stderr)
             return
-        resolve_superseded_threads(repo, args.pr_number, token, state, login)
+        resolve_superseded_threads(repo, args.pr_number, token, state, login,
+                                   self_tier=comment_tier)
 
     # 5. POST review
     payload: dict = {"event": event}

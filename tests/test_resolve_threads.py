@@ -338,6 +338,54 @@ class TestSecondOpinion(unittest.TestCase):
             keep_threads=False, state_ok=True, review_is_incremental=False,
             second_opinion=True))
 
+class TestThreadProvenance(unittest.TestCase):
+    """Welke tier opende een thread? Zonder dit sloot tier 1 de second opinion.
+
+    Regressie op #18: een volledige tier-1-review sloot threads van tier 2,
+    omdat die zijn eigen bevindingen niet herhaalt.
+    """
+
+    @staticmethod
+    def _with_tier(tid, tier):
+        marker = f"\n\n<!-- pr-piet-tier:{tier} -->" if tier else ""
+        return sr.normalise_threads(_graphql([
+            _thread(tid, body=f"**[verified-bug] Iets**\ntekst{marker}")]))
+
+    def test_marker_is_parsed(self):
+        self.assertEqual(self._with_tier("T1", 1)[0]["tier"], 1)
+        self.assertEqual(self._with_tier("T2", 2)[0]["tier"], 2)
+        self.assertIsNone(self._with_tier("T3", None)[0]["tier"])
+
+    def test_tier1_does_not_close_tier2_threads(self):
+        threads = self._with_tier("T2", 2)
+        self.assertEqual(sr.threads_to_resolve(threads, set(), "github-actions",
+                                               self_tier=1), [])
+
+    def test_tier2_does_not_close_tier1_threads(self):
+        threads = self._with_tier("T1", 1)
+        self.assertEqual(sr.threads_to_resolve(threads, set(), "github-actions",
+                                               self_tier=2), [])
+
+    def test_same_tier_is_closed(self):
+        threads = self._with_tier("T1", 1)
+        self.assertEqual(sr.threads_to_resolve(threads, set(), "github-actions",
+                                               self_tier=1), ["T1"])
+
+    def test_unmarked_legacy_threads_count_as_tier1(self):
+        legacy = sr.normalise_threads(_graphql([_thread("L1")]))
+        self.assertEqual(sr.threads_to_resolve(legacy, set(), "github-actions",
+                                               self_tier=1), ["L1"])
+        self.assertEqual(sr.threads_to_resolve(legacy, set(), "github-actions",
+                                               self_tier=2), [])
+
+    def test_builder_stamps_the_tier(self):
+        data = {"review": {"key_issues_to_review": [{
+            "relevant_file": "a.py", "start_line": 1, "end_line": 2,
+            "issue_header": "[backlog] Iets", "issue_content": "tekst"}]}}
+        body = sr.build_inline_comments(data, tier=2)[0]["body"]
+        self.assertIn("<!-- pr-piet-tier:2 -->", body)
+        self.assertIn("[backlog] Iets", body)
+
 
 if __name__ == "__main__":
     unittest.main()
