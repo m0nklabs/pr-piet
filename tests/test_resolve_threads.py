@@ -446,41 +446,65 @@ class TestTimestampHandling(unittest.TestCase):
 class TestRunStartBoundary(unittest.TestCase):
     """Alleen threads van vóór de run-start mogen beoordeeld worden.
 
-    Regressie op #18 (`Stale cleanup`): een run waarvan de analyse op een
-    oudere head rust, of een parallelle run, mag geen verse thread sluiten.
+    Deze tests sturen de ECHTE resolve_superseded_threads aan met een
+    gestubde _graphql. Een eerdere versie herdacht het filter in de test zelf,
+    waardoor het verwijderen van de productieguard geen enkele test liet falen
+    (bevinding op #18) -- dezelfde fout als twee rondes eerder.
     """
 
-    def _resolve_with(self, created_at, run_start, active=set()):
-        data = _graphql([_thread("T1", body="**[backlog] Iets**")])
-        data["repository"]["pullRequest"]["reviewThreads"]["nodes"][0][
-            "comments"]["nodes"][0]["createdAt"] = created_at
-        threads = sr.normalise_threads(data)
-        doomed = sr.threads_to_resolve(threads, active, "github-actions", 1)
-        cutoff = sr._parse_ts(run_start)
-        if cutoff is not None:
-            recent = {t["id"] for t in threads
-                      if (sr._parse_ts(t.get("created_at"))
-                          or datetime.max.replace(tzinfo=timezone.utc)) >= cutoff}
-            doomed = [t for t in doomed if t not in recent]
-        return doomed
+    def _run(self, created_at, run_start, active=(), thread_id="T1"):
+        node = _thread(thread_id, body="**[backlog] Iets**")
+        node["comments"]["nodes"][0]["createdAt"] = created_at
+        resolved = []
+
+        def fake(query, token, variables=None):
+            if "resolveReviewThread" in query:
+                resolved.append(variables["threadId"])
+                return {}
+            return _graphql([node])
+
+        original = sr._graphql
+        sr._graphql = fake
+        self.addCleanup(setattr, sr, "_graphql", original)
+        sr.resolve_superseded_threads(
+            "m0nklabs/pr-piet", "18", "t", [{"id": i, "state": "active"} for i in active],
+            "github-actions", self_tier=1, run_started_at=run_start,
+        )
+        return resolved
 
     def test_older_thread_is_closed(self):
-        self.assertEqual(self._resolve_with("2026-12-08T12:00:00Z",
-                                            "2026-12-08T13:00:00Z"), ["T1"])
+        self.assertEqual(self._run("2026-12-08T12:00:00Z", "2026-12-08T13:00:00Z"), ["T1"])
 
-    def test_thread_created_after_run_start_is_spared(self):
-        self.assertEqual(self._resolve_with("2026-12-08T13:30:00Z",
-                                            "2026-12-08T13:00:00Z"), [])
+    def test_thread_from_after_the_run_start_is_spared(self):
+        self.assertEqual(self._run("2026-12-08T13:30:00Z", "2026-12-08T13:00:00Z"), [])
 
-    def test_same_second_as_run_start_is_spared(self):
-        self.assertEqual(self._resolve_with("2026-12-08T13:00:00Z",
-                                            "2026-12-08T13:00:00Z"), [])
+    def test_same_second_as_the_run_start_is_spared(self):
+        self.assertEqual(self._run("2026-12-08T13:00:00Z", "2026-12-08T13:00:00Z"), [])
 
     def test_missing_timestamp_is_spared(self):
-        self.assertEqual(self._resolve_with("", "2026-12-08T13:00:00Z"), [])
+        self.assertEqual(self._run("", "2026-12-08T13:00:00Z"), [])
 
-    def test_without_a_cutoff_the_rule_does_not_apply(self):
-        self.assertEqual(self._resolve_with("2026-12-08T13:30:00Z", ""), ["T1"])
+    def test_no_run_start_means_no_cleanup_at_all(self):
+        """Fail-closed: zonder betrouwbare grens doen we niets."""
+        self.assertEqual(self._run("2026-12-08T12:00:00Z", ""), [])
+
+    def test_unreadable_run_start_means_no_cleanup(self):
+        self.assertEqual(self._run("2026-12-08T12:00:00Z", "gisteren"), [])
+
+    def test_offset_timestamps_are_compared_as_moments(self):
+        # 15:10+02:00 is 13:10Z, dus NIEUWER dan de grens van 13:00Z
+        self.assertEqual(self._run("2026-12-08T15:10:00+02:00",
+                                   "2026-12-08T13:00:00Z"), [])
+        # 12:00+02:00 is 10:00Z, dus ouder
+        self.assertEqual(self._run("2026-12-08T12:00:00+02:00",
+                                   "2026-12-08T13:00:00Z"), ["T1"])
+
+    def test_a_present_finding_is_never_closed(self):
+        self.assertEqual(
+            self._run("2026-12-08T12:00:00Z", "2026-12-08T13:00:00Z",
+                      active={"a.py::[backlog] Iets"}),
+            [],
+        )
 
 
 if __name__ == "__main__":

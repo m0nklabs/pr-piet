@@ -373,12 +373,17 @@ def resolve_superseded_threads(
         # verse thread niet kwijtraken, en een run waarvan de analyse op een
         # oudere head rust sluit geen threads van nieuwer werk (#18).
         cutoff = _parse_ts(run_started_at)
-        if cutoff is not None:
-            recent = {t["id"] for t in threads
-                      if (_parse_ts(t.get("created_at")) or datetime.max.replace(tzinfo=timezone.utc))
-                      >= cutoff}
-            doomed = [t for t in doomed if t not in recent]
-        closed = 0
+        if cutoff is None:
+            print("(threads niet opgeruimd: run-starttijd onleesbaar)",
+                  file=sys.stderr)
+            return
+        recent = {
+            t["id"] for t in threads
+            if (_parse_ts(t.get("created_at"))
+                or datetime.max.replace(tzinfo=timezone.utc)) >= cutoff
+        }
+        doomed = [t for t in doomed if t not in recent]
+
         for thread_id in doomed:
             try:
                 _graphql(_RESOLVE_THREAD, token, {"threadId": thread_id})
@@ -1660,10 +1665,13 @@ def main() -> int:
                   f"keep_threads={args.keep_threads} state_ok={state_ok} "
                   f"incremental={incremental})", file=sys.stderr)
             return
+        if not args.since:
+            print("(threads niet opgeruimd: geen run-starttijd, dus geen "
+                  "betrouwbare grens)", file=sys.stderr)
+            return
         resolve_superseded_threads(
             repo, args.pr_number, token, state, login,
-            self_tier=comment_tier,
-            run_started_at=args.since or ((posted or {}).get("submitted_at") or ""),
+            self_tier=comment_tier, run_started_at=args.since,
         )
 
     # 5. POST review
