@@ -95,6 +95,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100) {
+        pageInfo { hasNextPage }
         nodes {
           id
           isResolved
@@ -149,37 +150,84 @@ def normalise_threads(data: dict) -> list[dict]:
             "outdated": bool(thread.get("isOutdated")),
             "path": thread.get("path") or "",
             "author": author,
-            "finding_id": f"{thread.get('path') or ''}::{header}" if header else "",
+            # Zelfde identiteit als de finding-state: _finding_key hasht te
+            # lange keys, dus een rauwe f-string zou daar nooit op matchen.
+            "finding_id": _finding_key(
+                {"relevant_file": thread.get("path") or "", "issue_header": header}
+            ) if header else "",
         })
     return out
 
 
-def threads_to_resolve(threads: list[dict], active_ids: set[str], self_login: str) -> list[str]:
+def _login_core(login: str) -> str:
+    """Vergelijkbare vorm van een actor-login: zonder de `[bot]`-suffix.
+
+    REST noemt dezelfde actor `github-actions[bot]`, GraphQL `github-actions`.
+    Zonder deze normalisatie matcht de vergelijking nooit en doet de hele
+    opruiming niets (bevinding op #18; mijn eerste tests gebruikten aan beide
+    kanten dezelfde spelling en verborgen dat).
+    """
+    return (login or "").strip().removesuffix("[bot]")
+
+
+def threads_to_resolve(
+    threads: list[dict], active_ids: set[str], self_login: str
+) -> list[str]:
     """Welke van ONZE open threads deze ronde achterhaald zijn.
 
-    Twee gronden, beide controleerbaar:
-    - de thread hangt aan een regel die niet meer in de diff staat (outdated);
+    Alleen threads met een herkenbare bevindingskop komen in aanmerking: zonder
+    kop weten we niet welke bevinding erbij hoort, dus blijft hij open. Twee
+    gronden, beide controleerbaar:
+    - de geankerde regel staat niet meer in de diff (outdated);
     - de bevinding komt in deze ronde niet meer voor (id niet in active_ids).
 
-    Nooit een thread van iemand anders, nooit een thread zonder herkenbare
-    bevindingskop (dan weten we niet wat we sluiten), en nooit iets dat al
-    dicht is.
+    Nooit een thread van iemand anders en nooit iets dat al dicht is.
     """
     doomed: list[str] = []
-    if not self_login:
+    me = _login_core(self_login)
+    if not me:
         return doomed
     for thread in threads:
         if thread.get("resolved") or not thread.get("id"):
             continue
-        if thread.get("author") != self_login:
-            continue
-        if thread.get("outdated"):
-            doomed.append(thread["id"])
+        if _login_core(thread.get("author")) != me:
             continue
         finding_id = thread.get("finding_id") or ""
-        if finding_id and finding_id not in active_ids:
+        if not finding_id:
+            continue  # geen kop: niet aanraken
+        if thread.get("outdated") or finding_id not in active_ids:
             doomed.append(thread["id"])
     return doomed
+
+
+def cleanup_allowed(
+    *, keep_threads: bool, state_ok: bool, review_is_incremental: bool
+) -> bool:
+    """Mag deze run threads opruimen?
+
+    Drie uitsluitingen, elk met een reden:
+    - --keep-threads: de operator wil het niet;
+    - de finding-state is niet (volledig) opgebouwd: dan is "niet gevonden"
+      geen bewijs van "opgelost" en zouden we alles sluiten;
+    - een INCREMENTELE review dekt alleen de delta; bevindingen buiten de delta
+      zijn niet opnieuw bekeken en mogen dus niet als verdwenen gelden.
+    """
+    if keep_threads or not state_ok or review_is_incremental:
+        return False
+    return True
+
+
+def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
+    owner, _, name = repo.partition("/")
+    data = _graphql(_OPEN_THREADS_QUERY, token,
+                    {"owner": owner, "name": name, "number": int(pr_number)})
+    threads = normalise_threads(data)
+    page = (((data.get("repository") or {}).get("pullRequest") or {})
+            .get("reviewThreads") or {}).get("pageInfo") or {}
+    if page.get("hasNextPage"):
+        print("::warning::meer dan 100 review-threads; de rest is niet opgeruimd",
+              file=sys.stderr)
+    return threads
 
 
 def resolve_superseded_threads(
@@ -193,13 +241,10 @@ def resolve_superseded_threads(
     """
     if not self_login:
         return
-    owner, _, name = repo.partition("/")
-    if not owner or not name:
+    if not repo.partition("/")[0] or not repo.partition("/")[2]:
         return
     try:
-        data = _graphql(_OPEN_THREADS_QUERY, token,
-                        {"owner": owner, "name": name, "number": int(pr_number)})
-        threads = normalise_threads(data)
+        threads = _fetch_open_threads(repo, pr_number, token)
         active_ids = {e.get("id") for e in state if e.get("state") == "active"}
         doomed = threads_to_resolve(threads, active_ids, self_login)
         for thread_id in doomed:
@@ -207,9 +252,12 @@ def resolve_superseded_threads(
                 _graphql(_RESOLVE_THREAD, token, {"threadId": thread_id})
                 print(f"(thread gesloten: {thread_id})", file=sys.stderr)
             except Exception as error:  # noqa: BLE001
-                print(f"::warning::thread {thread_id} sluiten mislukte: {error}", file=sys.stderr)
+                print(f"::warning::thread {thread_id} sluiten mislukte: {error}",
+                      file=sys.stderr)
         if doomed:
-            print(f"(threads opgeruimd: {len(doomed)} van {len(threads)} open)", file=sys.stderr)
+            open_count = sum(1 for t in threads if not t.get("resolved"))
+            print(f"(threads opgeruimd: {len(doomed)} van {open_count} open)",
+                  file=sys.stderr)
     except Exception as error:  # noqa: BLE001 - opruimen mag de review nooit kosten
         print(f"::warning::threads opruimen mislukte: {error}", file=sys.stderr)
 
@@ -1407,9 +1455,13 @@ def main() -> int:
     # 4e. Finding-state meesturen zodat de VOLGENDE run de eerdere bevindingen
     # kent (de fork rendert ze in de prompt). Alleen bij een verse review-JSON:
     # een fallback-body herhaalt oude tekst en zou de state vervuilen.
+    # Buiten de tak initialiseren: de fallback-route (geen review-JSON) komt
+    # hier ook langs, en zonder deze regel knalde de opruiming op een
+    # NameError ná het posten van de review (bevinding op #18).
+    state: list[dict] = []
+    state_ok = False
     if body and review_data is not None:
         try:
-            state: list[dict] = []
             previous_state = latest_findings_state(repo, args.pr_number, token)
             try:
                 pr_paths = set(get_added_lines_per_file(repo, args.pr_number, token))
@@ -1422,6 +1474,7 @@ def main() -> int:
             )
             # Deel de bodyruimte: de marker mag alleen wat er nog over is.
             budget = GITHUB_BODY_LIMIT - len(body) - _BODY_HEADROOM
+            state_ok = True
             marker = findings_state_marker(state, max_len=budget)
             if marker:
                 body = body.rstrip() + "\n\n" + marker
@@ -1444,9 +1497,15 @@ def main() -> int:
 
     def _cleanup_threads(posted: dict) -> None:
         """Ruim achterhaalde eigen threads op. Nooit fataal."""
-        if args.keep_threads:
-            return
         login = ((posted or {}).get("user") or {}).get("login") or ""
+        incremental = ("pr-agent:review:incremental" in (body or "")
+                       or "Incremental PR Reviewer Guide" in (body or ""))
+        if not cleanup_allowed(keep_threads=args.keep_threads, state_ok=state_ok,
+                               review_is_incremental=incremental):
+            print("(threads niet opgeruimd: "
+                  f"keep_threads={args.keep_threads} state_ok={state_ok} "
+                  f"incremental={incremental})", file=sys.stderr)
+            return
         resolve_superseded_threads(repo, args.pr_number, token, state, login)
 
     # 5. POST review

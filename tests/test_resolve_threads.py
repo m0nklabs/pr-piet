@@ -23,10 +23,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import submit_review as sr  # noqa: E402
 
-SELF = "github-actions"
+# REST noemt de actor `github-actions[bot]`, GraphQL `github-actions`. De tests
+# gebruiken daarom bewust BEIDE spellingen door elkaar: dat is precies de bug
+# die de eerste versie van deze feature ongemerkt no-op maakte (#18).
+SELF_REST = "github-actions[bot]"
+SELF_GRAPHQL = "github-actions"
 
 
-def _thread(tid, *, resolved=False, outdated=False, author=SELF, path="a.py",
+def _thread(tid, *, resolved=False, outdated=False, author=SELF_GRAPHQL, path="a.py",
             body="**[verified-bug] Iets**\nuitleg"):
     return {"id": tid, "isResolved": resolved, "isOutdated": outdated, "path": path,
             "comments": {"nodes": [{"author": {"login": author}, "body": body}]}}
@@ -61,7 +65,7 @@ class TestNormalise(unittest.TestCase):
 
 
 class TestSelection(unittest.TestCase):
-    def _doomed(self, nodes, active=(), login=SELF):
+    def _doomed(self, nodes, active=(), login=SELF_REST):
         return sr.threads_to_resolve(sr.normalise_threads(_graphql(nodes)), set(active), login)
 
     def test_outdated_is_closed(self):
@@ -100,6 +104,52 @@ class TestSelection(unittest.TestCase):
             self._doomed(nodes, active={"a.py::[verified-bug] Iets"}),
             ["T1", "T2"],
         )
+
+class TestLoginNormalisation(unittest.TestCase):
+    """REST en GraphQL noemen dezelfde bot anders; dat mag niet uitmaken."""
+
+    def test_bot_suffix_is_stripped(self):
+        self.assertEqual(sr._login_core("github-actions[bot]"), "github-actions")
+        self.assertEqual(sr._login_core("github-actions"), "github-actions")
+        self.assertEqual(sr._login_core("  m0nk111 "), "m0nk111")
+
+    def test_rest_login_matches_graphql_author(self):
+        threads = sr.normalise_threads(_graphql([_thread("T1", outdated=True)]))
+        self.assertEqual(
+            sr.threads_to_resolve(threads, set(), "github-actions[bot]"), ["T1"],
+            "de login uit de REST-respons moet de GraphQL-auteur herkennen",
+        )
+
+    def test_human_still_excluded_after_normalisation(self):
+        threads = sr.normalise_threads(_graphql([_thread("T1", author="m0nk111")]))
+        self.assertEqual(sr.threads_to_resolve(threads, set(), "github-actions[bot]"), [])
+
+    def test_long_header_uses_the_same_hashed_identity_as_the_state(self):
+        """Een lange header wordt in de state gehasht; de thread moet matchen."""
+        header = "[verified-bug] " + "h" * 5000
+        threads = sr.normalise_threads(_graphql([_thread("T1", body=f"**{header}**\ntekst")]))
+        state_id = sr._finding_key({"relevant_file": "a.py", "issue_header": header})
+        self.assertEqual(threads[0]["finding_id"], state_id)
+        self.assertEqual(sr.threads_to_resolve(threads, {state_id}, "github-actions"), [])
+
+
+class TestCleanupGates(unittest.TestCase):
+    def test_allowed_only_when_every_gate_is_open(self):
+        self.assertTrue(sr.cleanup_allowed(
+            keep_threads=False, state_ok=True, review_is_incremental=False))
+
+    def test_keep_threads_wins(self):
+        self.assertFalse(sr.cleanup_allowed(
+            keep_threads=True, state_ok=True, review_is_incremental=False))
+
+    def test_broken_state_blocks_cleanup(self):
+        """Zonder volledige state is 'niet gevonden' geen bewijs van 'opgelost'."""
+        self.assertFalse(sr.cleanup_allowed(
+            keep_threads=False, state_ok=False, review_is_incremental=False))
+
+    def test_incremental_review_only_covers_the_delta(self):
+        self.assertFalse(sr.cleanup_allowed(
+            keep_threads=False, state_ok=True, review_is_incremental=True))
 
 
 if __name__ == "__main__":
