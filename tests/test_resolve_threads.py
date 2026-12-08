@@ -151,6 +151,38 @@ class TestCleanupGates(unittest.TestCase):
         self.assertFalse(sr.cleanup_allowed(
             keep_threads=False, state_ok=True, review_is_incremental=True))
 
+class TestHeaderParsing(unittest.TestCase):
+    """De kop wordt niet afgekapt op een '*' binnen de tekst.
+
+    Regressie op #18: met een regex die op de eerste `*` stopte werd
+    "**[verified-bug] Reject **kwargs**" gelezen als "[verified-bug] Reject",
+    kreeg de thread een andere identiteit dan de state, en sloot de opruiming
+    een thread waarvan de bevinding nog bestond.
+    """
+
+    def test_plain_header(self):
+        self.assertEqual(sr._thread_header("**[verified-bug] Cap bypass**\ntekst"),
+                         "[verified-bug] Cap bypass")
+
+    def test_header_with_inner_asterisks(self):
+        self.assertEqual(sr._thread_header("**[verified-bug] Reject **kwargs**\ntekst"),
+                         "[verified-bug] Reject **kwargs")
+
+    def test_unbolded_or_open_bold_gives_nothing(self):
+        for body in ("plain", "**open zonder slot\ntekst", "**\n", ""):
+            with self.subTest(body=body):
+                self.assertEqual(sr._thread_header(body), "")
+
+    def test_header_identity_survives_inner_asterisks(self):
+        header = "[verified-bug] Reject **kwargs"
+        threads = sr.normalise_threads(_graphql([
+            _thread("T1", body=f"**{header}**\ntekst")]))
+        self.assertEqual(threads[0]["finding_id"],
+                         sr._finding_key({"relevant_file": "a.py", "issue_header": header}))
+        # en dus blijft de thread open zolang de bevinding actief is
+        self.assertEqual(sr.threads_to_resolve(threads, {threads[0]["finding_id"]},
+                                               "github-actions"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

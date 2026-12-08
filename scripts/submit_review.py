@@ -88,14 +88,30 @@ GRAPHQL = f"{API}/graphql"
 # "**[verified-bug] Cap bypass**". Daarmee reconstrueer je dezelfde identiteit
 # als in de finding-state ("path::header") en kun je zien of die bevinding in
 # deze ronde nog bestaat.
-_FINDING_HEADER = re.compile(r"^\*\*(?P<header>\[[^\]]+\][^*]*)\*\*")
+def _thread_header(body: str) -> str:
+    """De bevindingskop uit de eerste regel van een inline comment.
+
+    Alleen als die regel volledig omvat wordt door `**`: begint én eindigt met
+    `**`. Bewust geen regex die op de eerste `*` stopt — dan werd
+    "**[verified-bug] Reject **kwargs**" afgekapt tot "[verified-bug] Reject",
+    kreeg de thread een andere identiteit dan de state en sloot de opruiming een
+    thread waarvan de bevinding nog bestond (blocking bevinding op #18).
+    """
+    text = (body or "").strip()
+    if not text:
+        return ""
+    first = text.splitlines()[0].strip()
+    if len(first) <= 4 or not first.startswith("**") or not first.endswith("**"):
+        return ""
+    return first[2:-2].strip()
+
 
 _OPEN_THREADS_QUERY = """
-query($owner: String!, $name: String!, $number: Int!) {
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) {
-        pageInfo { hasNextPage }
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           isResolved
@@ -142,8 +158,7 @@ def normalise_threads(data: dict) -> list[dict]:
         first = comments[0] if comments else {}
         body = (first.get("body") or "").strip()
         author = ((first.get("author") or {}).get("login") or "")
-        match = _FINDING_HEADER.match(body)
-        header = match.group("header").strip() if match else ""
+        header = _thread_header(body)
         out.append({
             "id": thread.get("id") or "",
             "resolved": bool(thread.get("isResolved")),
@@ -224,9 +239,13 @@ def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
     threads = normalise_threads(data)
     page = (((data.get("repository") or {}).get("pullRequest") or {})
             .get("reviewThreads") or {}).get("pageInfo") or {}
-    if page.get("hasNextPage"):
-        print("::warning::meer dan 100 review-threads; de rest is niet opgeruimd",
-              file=sys.stderr)
+    while page.get("hasNextPage"):
+        data = _graphql(_OPEN_THREADS_QUERY, token,
+                        {"owner": owner, "name": name, "number": int(pr_number),
+                         "after": page.get("endCursor")})
+        threads.extend(normalise_threads(data))
+        page = (((data.get("repository") or {}).get("pullRequest") or {})
+                .get("reviewThreads") or {}).get("pageInfo") or {}
     return threads
 
 
@@ -1474,7 +1493,10 @@ def main() -> int:
             )
             # Deel de bodyruimte: de marker mag alleen wat er nog over is.
             budget = GITHUB_BODY_LIMIT - len(body) - _BODY_HEADROOM
-            state_ok = True
+            # Alleen bevoegdheid om op te ruimen als de payload echt een
+            # bevindingen-sectie had: een garbage-payload hoort geen threads te
+            # mogen sluiten terwijl het verdict die ook niet vertrouwt (#18).
+            state_ok = has_findings_section(review_data)
             marker = findings_state_marker(state, max_len=budget)
             if marker:
                 body = body.rstrip() + "\n\n" + marker
@@ -1498,8 +1520,12 @@ def main() -> int:
     def _cleanup_threads(posted: dict) -> None:
         """Ruim achterhaalde eigen threads op. Nooit fataal."""
         login = ((posted or {}).get("user") or {}).get("login") or ""
-        incremental = ("pr-agent:review:incremental" in (body or "")
-                       or "Incremental PR Reviewer Guide" in (body or ""))
+        # Een stale (niet-verse) body kan de FULL-marker dragen terwijl de run
+        # incrementeel was; zonder had_fresh_body zou de poort dan opengaan.
+        incremental = (not had_fresh_body) or (
+            "pr-agent:review:incremental" in (body or "")
+            or "Incremental PR Reviewer Guide" in (body or "")
+        )
         if not cleanup_allowed(keep_threads=args.keep_threads, state_ok=state_ok,
                                review_is_incremental=incremental):
             print("(threads niet opgeruimd: "
