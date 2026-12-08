@@ -605,7 +605,13 @@ jobs:
           # open op "  /review -i" of "/review  -i" (bevinding op #20): een
           # gemiste -i zou een DELTA-review als volledig laten opruimen.
           first_line=$(printf '%s\n' "${COMMENT_BODY:-}" | grep -m1 -v '^[[:space:]]*$' || true)
+          # Leidende whitespace weg met bash' eigen [[:space:]] (dat dekt ook
+          # VT/FF/CR, die `read` niet als scheidingsteken kent).
+          first_line="${first_line#"${first_line%%[![:space:]]*}"}"
           read -r cmd flag _rest <<< "$first_line"
+          # Een model-override hoort bij het commando: "/review=<model> -i"
+          # moet hetzelfde gelden als "/review -i" (bevinding op #20).
+          cmd="${cmd%%=*}"
           case "$cmd" in
             "/review"|"/review2")
               [ "$flag" = "-i" ] && incremental_flag="--incremental" ;;

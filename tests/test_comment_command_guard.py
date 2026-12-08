@@ -245,9 +245,13 @@ class TestNoInlineCommentBody(unittest.TestCase):
             ("  /review -i", "--incremental"),
             ("/review  -i", "--incremental"),
             ("\n/review -i", "--incremental"),
+            ("\x0b/review -i", "--incremental"),   # VT: read splitst daar niet op
+            ("/review=z-ai/glm-5.3 -i", "--incremental"),
+            ("/review2=moonshotai/kimi-k3 -i", "--incremental"),
             ("/review", ""),
             ("non-issue", ""),
             ("/review $(echo -i)", ""),
+            ("/review -i $(echo PWNED >&2)", "--incremental"),
         ):
             with self.subTest(body=body):
                 out = subprocess.run(
@@ -255,3 +259,4 @@ class TestNoInlineCommentBody(unittest.TestCase):
                     env={"PATH": "/usr/bin:/bin", "COMMENT_BODY": body},
                 )
                 self.assertEqual(out.stdout, expected, out.stderr)
+                self.assertNotIn("PWNED", out.stderr, "de body voert iets uit")
