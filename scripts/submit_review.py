@@ -89,7 +89,11 @@ GRAPHQL = f"{API}/graphql"
 # als in de finding-state ("path::header") en kun je zien of die bevinding in
 # deze ronde nog bestaat.
 # Herkomstmarkering in een inline comment (onzichtbaar in de gerenderde review).
-_THREAD_TIER = re.compile(r"<!--\s*pr-piet-tier:(?P<tier>[12])\s*-->\s*\Z")
+# Links én rechts geankerd: de markering telt alleen als hij op een eigen regel
+# staat en de body ermee eindigt. Zonder de linker grens las een body die
+# eindigde met "Expected footer: <!-- pr-piet-tier:2 -->" als tier 2
+# (bevinding op #18).
+_THREAD_TIER = re.compile(r"(?:\A|\n)[ \t]*<!--\s*pr-piet-tier:(?P<tier>[12])\s*-->[ \t]*\Z")
 
 # De drie classificaties die de prompt elke key-issue laat beginnen.
 _FINDING_TAGS = ("[verified-bug]", "[hypothetical]", "[backlog]")

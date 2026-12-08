@@ -412,6 +412,17 @@ class TestMarkerAnchoring(unittest.TestCase):
         body = "**[backlog] Iets**\n<!-- pr-piet-tier:2 -->\nmeer tekst"
         self.assertIsNone(self._tier(body))
 
+    def test_marker_quoted_at_the_very_end_is_ignored(self):
+        """Een citaat als laatste regel is geen herkomst (linker grens)."""
+        body = "**[backlog] Iets**\nExpected footer: <!-- pr-piet-tier:2 -->"
+        data = _graphql([_thread("T", body=body)])
+        self.assertIsNone(sr.normalise_threads(data)[0]["tier"])
+
+    def test_marker_on_its_own_line_is_read(self):
+        body = "**[backlog] Iets**\ntekst\n  <!-- pr-piet-tier:2 -->  "
+        data = _graphql([_thread("T", body=body)])
+        self.assertEqual(sr.normalise_threads(data)[0]["tier"], 2)
+
     def test_marker_after_a_suggestion_fence_is_found(self):
         body = ("**[backlog] Iets**\n\n```suggestion\nx = 1\n```"
                 "\n\n<!-- pr-piet-tier:2 -->")
