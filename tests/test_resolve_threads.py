@@ -333,10 +333,14 @@ class TestSecondOpinion(unittest.TestCase):
         self.assertFalse(sr.is_second_opinion("PR-Piet Review (tier 1)"))
         self.assertFalse(sr.is_second_opinion("PR Reviewer Guide"))
 
-    def test_second_opinion_blocks_cleanup(self):
-        self.assertFalse(sr.cleanup_allowed(
-            keep_threads=False, state_ok=True, review_is_incremental=False,
-            second_opinion=True))
+    def test_second_opinion_may_clean_its_own(self):
+        """Niet de poort, maar de herkomst beslist: tier 2 ruimt zijn eigen op.
+
+        Een tier-2-thread zou anders nooit meer gesloten worden en een repo met
+        verplichte thread-resolutie permanent blokkeren (#18, N1).
+        """
+        self.assertTrue(sr.cleanup_allowed(
+            keep_threads=False, state_ok=True, review_is_incremental=False))
 
 class TestThreadProvenance(unittest.TestCase):
     """Welke tier opende een thread? Zonder dit sloot tier 1 de second opinion.
@@ -385,6 +389,44 @@ class TestThreadProvenance(unittest.TestCase):
         body = sr.build_inline_comments(data, tier=2)[0]["body"]
         self.assertIn("<!-- pr-piet-tier:2 -->", body)
         self.assertIn("[backlog] Iets", body)
+
+class TestMarkerAnchoring(unittest.TestCase):
+    """Een geciteerde markering mag nooit als herkomst gelden.
+
+    Regressie op #18, live gedemonstreerd: het model citeerde
+    `<!-- pr-piet-tier:2 -->` letterlijk in zijn eigen bevinding, en de
+    ongeankerde parser las die als herkomst -> verkeerde tier.
+    """
+
+    def _tier(self, body):
+        data = _graphql([_thread("T", body=body)])
+        return sr.normalise_threads(data)[0]["tier"]
+
+    def test_quoted_marker_is_ignored(self):
+        body = ("**[verified-bug] Tier parsing**\nHet model citeert "
+                "<!-- pr-piet-tier:2 --> hier.\n\n<!-- pr-piet-tier:1 -->")
+        self.assertEqual(self._tier(body), 1)
+
+    def test_marker_not_at_the_end_is_ignored(self):
+        body = "**[backlog] Iets**\n<!-- pr-piet-tier:2 -->\nmeer tekst"
+        self.assertIsNone(self._tier(body))
+
+    def test_marker_after_a_suggestion_fence_is_found(self):
+        body = ("**[backlog] Iets**\n\n```suggestion\nx = 1\n```"
+                "\n\n<!-- pr-piet-tier:2 -->")
+        self.assertEqual(self._tier(body), 2)
+
+
+class TestMarkerPlacement(unittest.TestCase):
+    def test_marker_comes_after_the_suggestion_fence(self):
+        """Anders zou de markering in de toe te passen patch belanden."""
+        data = {"review": {"key_issues_to_review": [{
+            "relevant_file": "a.py", "start_line": 1, "end_line": 2,
+            "issue_header": "[backlog] Iets", "issue_content": "tekst",
+            "suggested_fix": "x = 1"}]}}
+        body = sr.build_inline_comments(data, tier=1)[0]["body"]
+        self.assertLess(body.index("```"), body.index("<!-- pr-piet-tier:1 -->"))
+        self.assertTrue(body.rstrip().endswith("<!-- pr-piet-tier:1 -->"))
 
 
 if __name__ == "__main__":

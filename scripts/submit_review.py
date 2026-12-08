@@ -89,7 +89,7 @@ GRAPHQL = f"{API}/graphql"
 # als in de finding-state ("path::header") en kun je zien of die bevinding in
 # deze ronde nog bestaat.
 # Herkomstmarkering in een inline comment (onzichtbaar in de gerenderde review).
-_THREAD_TIER = re.compile(r"<!--\s*pr-piet-tier:(?P<tier>[12])\s*-->")
+_THREAD_TIER = re.compile(r"<!--\s*pr-piet-tier:(?P<tier>[12])\s*-->\s*\Z")
 
 # De drie classificaties die de prompt elke key-issue laat beginnen.
 _FINDING_TAGS = ("[verified-bug]", "[hypothetical]", "[backlog]")
@@ -128,7 +128,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
           id
           isResolved
           path
-          comments(first: 1) { nodes { author { login __typename } body } }
+          comments(first: 1) { nodes { author { login __typename } body createdAt } }
         }
       }
     }
@@ -185,6 +185,7 @@ def normalise_threads(data: dict) -> list[dict]:
             "author": author,
             "is_bot": is_bot,
             "tier": tier,
+            "created_at": first.get("createdAt") or "",
             # Zelfde identiteit als de finding-state: _finding_key hasht te
             # lange keys, dus een rauwe f-string zou daar nooit op matchen.
             "finding_id": _finding_key(
@@ -295,10 +296,10 @@ def cleanup_allowed(
       geen bewijs van "opgelost" en zouden we alles sluiten;
     - een INCREMENTELE review dekt alleen de delta; bevindingen buiten de delta
       zijn niet opnieuw bekeken en mogen dus niet als verdwenen gelden;
-    - een SECOND OPINION (tier 2) heeft een eigen bevindingenset en mag de
-      threads van tier 1 niet beoordelen.
+    - een SECOND OPINION mag alleen zijn EIGEN threads beoordelen; dat is een
+      herkomstvraag (de tier-markering), geen vraag aan deze poort.
     """
-    if keep_threads or not state_ok or review_is_incremental or second_opinion:
+    if keep_threads or not state_ok or review_is_incremental:
         return False
     return True
 
@@ -333,7 +334,7 @@ def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
 
 def resolve_superseded_threads(
     repo: str, pr_number: str, token: str, state: list[dict], self_login: str,
-    self_tier: int = 1,
+    self_tier: int = 1, posted_at: str = "",
 ) -> None:
     """Sluit de threads die deze run achterhaald heeft. Faalt nooit hard.
 
@@ -349,6 +350,12 @@ def resolve_superseded_threads(
         threads = _fetch_open_threads(repo, pr_number, token)
         active_ids = {e.get("id") for e in state if e.get("state") == "active"}
         doomed = threads_to_resolve(threads, active_ids, self_login, self_tier)
+        # Een thread die pas NA onze eigen review ontstond kan van een parallelle
+        # run zijn; die beoordelen we niet mee (#18, concurrent cleanup).
+        if posted_at:
+            stale = {t["id"] for t in threads
+                     if t.get("created_at") and t["created_at"] >= posted_at}
+            doomed = [t for t in doomed if t not in stale]
         closed = 0
         for thread_id in doomed:
             try:
@@ -1066,16 +1073,19 @@ def build_inline_comments(review_data: dict, tier: int = 1) -> list:
         if not path or not content or start_line < 1 or end_line < start_line:
             continue
         body = f"**{header}**\n\n{content}" if header != "Issue" else content
-        # Onzichtbare herkomst: welke tier opende deze thread? Zonder dit kon een
-        # volledige tier-1-review de threads van een second opinion sluiten
-        # omdat die zijn bevindingen niet herhaalt (#18).
-        body = f"{body}\n\n<!-- pr-piet-tier:{tier} -->"
         comment = {"path": path, "line": end_line, "side": "RIGHT", "body": body}
         fix = (issue.get("suggested_fix") or "").strip()
         if fix:
             comment["body"] = f"{body}\n\n```suggestion\n{fix}\n```"
-            if start_line < end_line:
-                comment["start_line"] = start_line
+        # Herkomstmarkering als ALLERLAATSTE regel, en de parser ankerT op het
+        # einde: anders leest hij een markering die het model citeert in zijn
+        # eigen bevinding (bewezen op #18) en sluit hij de verkeerde tier.
+        if start_line < end_line:
+            comment["start_line"] = start_line
+        # Herkomstmarkering als ALLERLAATSTE regel, en de parser ankerT op het
+        # einde: anders leest hij een markering die het model citeert in zijn
+        # eigen bevinding (bewezen op #18) en sluit hij de verkeerde tier.
+        comment["body"] = f"{comment['body']}\n\n<!-- pr-piet-tier:{tier} -->"
         comments.append(comment)
     return comments
 
@@ -1631,8 +1641,10 @@ def main() -> int:
                   f"incremental={incremental} second_opinion={second})",
                   file=sys.stderr)
             return
+        posted_at = ((posted or {}).get("submitted_at")
+                     or (posted or {}).get("created_at") or "")
         resolve_superseded_threads(repo, args.pr_number, token, state, login,
-                                   self_tier=comment_tier)
+                                   self_tier=comment_tier, posted_at=posted_at)
 
     # 5. POST review
     payload: dict = {"event": event}
