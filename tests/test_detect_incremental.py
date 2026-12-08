@@ -68,6 +68,19 @@ class TestIsIncremental(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertTrue(di.is_incremental(body))
 
+    def test_a_flag_behind_key_value_arguments(self):
+        # Enkele quotes blijven negatief: de fork pre-escapet ' en ziet dan
+        # literal "'-i'". Alleen dubbele quotes en \-escapes zijn echte args.
+        """De fork haalt --key=value er EERST uit; -i is dan args[0]."""
+        for body in (
+            '/review --pr_reviewer.num_max_findings=2 "-i"',
+            '/review --a=1 --b=2 "-i"',
+            "/review --pr_reviewer.extra_instructions=\"wees streng\" \"-i\"",
+            '/review --pr_reviewer.num_max_findings=2 \\-i',
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(di.is_incremental(body))
+
     def test_full_reviews_use_their_own_exit_code(self):
         """Exit 1 is van python (crash); 'volledig' moet 2 zijn."""
         self.assertEqual(di.EXIT_FULL, 3)
