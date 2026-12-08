@@ -124,7 +124,6 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
         nodes {
           id
           isResolved
-          isOutdated
           path
           comments(first: 1) { nodes { author { login __typename } body } }
         }
@@ -176,7 +175,7 @@ def normalise_threads(data: dict) -> list[dict]:
         out.append({
             "id": thread.get("id") or "",
             "resolved": bool(thread.get("isResolved")),
-            "outdated": bool(thread.get("isOutdated")),
+            # isOutdated wordt niet meer gebruikt als grond; bewust niet bewaard.
             "path": thread.get("path") or "",
             "author": author,
             "is_bot": is_bot,
@@ -318,10 +317,13 @@ def resolve_superseded_threads(
             except Exception as error:  # noqa: BLE001
                 print(f"::warning::thread {thread_id} sluiten mislukte: {error}",
                       file=sys.stderr)
-        if doomed:
-            open_count = sum(1 for t in threads if not t.get("resolved"))
-            print(f"(threads opgeruimd: {len(doomed)} van {open_count} open)",
-                  file=sys.stderr)
+        open_count = sum(1 for t in threads if not t.get("resolved"))
+        ours = sum(1 for t in threads if not t.get("resolved") and t.get("is_bot")
+                   and _login_core(t.get("author")) == _login_core(self_login))
+        # Altijd loggen, ook bij 0: een opruiming die niets doet hoort zichtbaar
+        # te zijn. De vorige ronde verborg een complete no-op achter stilte.
+        print(f"(threads: {len(doomed)} opgeruimd van {ours} eigen open, "
+              f"{open_count} open totaal)", file=sys.stderr)
     except Exception as error:  # noqa: BLE001 - opruimen mag de review nooit kosten
         print(f"::warning::threads opruimen mislukte: {error}", file=sys.stderr)
 
@@ -1564,7 +1566,16 @@ def main() -> int:
 
     def _cleanup_threads(posted: dict) -> None:
         """Ruim achterhaalde eigen threads op. Nooit fataal."""
-        login = ((posted or {}).get("user") or {}).get("login") or ""
+        user = (posted or {}).get("user") or {}
+        login = user.get("login") or ""
+        # Alleen een BOT mag opruimen. Zonder deze toets zou een menselijke PAT
+        # waarvan de login op een app-slug lijkt dezelfde rechten krijgen als de
+        # bot (reviewer-collision, #18). De workflow gebruikt altijd
+        # GITHUB_TOKEN, dus dit is een extra slot op de deur.
+        if (user.get("type") or "") != "Bot":
+            print(f"(threads niet opgeruimd: review-posters type is "
+                  f"{user.get('type')!r}, geen Bot)", file=sys.stderr)
+            return
         # Een stale (niet-verse) body kan de FULL-marker dragen terwijl de run
         # incrementeel was; zonder had_fresh_body zou de poort dan opengaan.
         incremental = review_is_incremental(body or "", had_fresh_body)

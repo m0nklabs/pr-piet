@@ -3,12 +3,13 @@
 Aanleiding (melding van de oelala-loop-agent, 2026-12-08): PR-Piet sloot nooit
 een thread. Met `required_review_thread_resolution: true` bleef daardoor een
 APPROVED PR geblokkeerd — oelala #256 was goedgekeurd op de huidige head en tóch
-niet mergebaar; #297 had 8 open threads, 7 daarvan op regels die niet meer in de
+niet mergebaar; #297 had 8 open threads, waarvan 6 op regels die niet meer in de
 diff stonden.
 
-De selectie is bewust smal: alleen threads van DEZE reviewer, met een
-herkenbare bevindingskop, die óf outdated zijn óf wier bevinding in deze ronde
-niet meer voorkomt.
+De selectie is bewust smal: alleen threads van DEZE bot, met een herkenbare
+bevindingskop van een van de drie classificaties, waarvan de bevinding in deze
+ronde niet meer voorkomt. "Outdated" alleen is géén grond: een verschoven regel
+betekent niet dat de bevinding weg is.
 
 Run: python3 -m pytest tests/test_resolve_threads.py -q
 """
