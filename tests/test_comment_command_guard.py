@@ -189,3 +189,39 @@ class TestWorkflowGuardStep(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNoInlineCommentBody(unittest.TestCase):
+    """Een comment-body mag NOOIT inline in een run-block staan.
+
+    Regressie op #20: `case "${{ github.event.comment.body }}" in` liet een
+    comment met `$(...)` uitvoeren met de rechten van de review-job. De body
+    hoort via `env:` te gaan, zoals elders in het bestand al gebeurt.
+    """
+
+    @staticmethod
+    def _workflow():
+        import pathlib
+        import yaml
+        path = pathlib.Path(__file__).resolve().parents[1] / ".github/workflows/reusable-pr-piet.yml"
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    def test_no_run_block_interpolates_the_comment_body(self):
+        offenders = []
+        for job, spec in (self._workflow().get("jobs") or {}).items():
+            for step in spec.get("steps") or []:
+                run = step.get("run") or ""
+                if "github.event.comment.body" in run:
+                    offenders.append(f"{job}/{step.get('name', '?')}")
+        self.assertEqual(offenders, [],
+                         "comment-body hoort via env:, niet inline in run:")
+
+    def test_the_incremental_flag_is_computed_from_env(self):
+        runs = [step.get("run") or ""
+                for spec in (self._workflow().get("jobs") or {}).values()
+                for step in spec.get("steps") or []]
+        flagged = [r for r in runs if 'incremental_flag="--incremental"' in r]
+        self.assertTrue(flagged, "de incrementele vlag wordt niet meer gezet")
+        for run in flagged:
+            self.assertIn("${COMMENT_BODY:-}", run)
+            self.assertIn('"/review -i"', run, "de -i-test moet geankerd zijn")

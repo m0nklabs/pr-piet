@@ -558,6 +558,12 @@ jobs:
         if: steps.cmdguard.outputs.proceed == 'true' && steps.pr-state.outputs.closed != 'true' && steps.cmdguard.outputs.command != 'review2'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # De comment-body gaat via env, nooit inline in het script: een
+          # geinterpoleerde body laat $(...) uitvoeren met de rechten van deze
+          # job (bevinding op #20).
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action || '' }}
+          COMMENT_BODY: ${{ github.event.comment.body || '' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           REVIEW_JSON: ${{ steps.pr-agent.outputs.review }}
           # Single-call-modus: suggesties halen uit de review-body i.p.v. uit
@@ -588,11 +594,16 @@ jobs:
           # de workflow zet publish_output=false, dus er is geen review-comment
           # om een incrementele marker in te vinden.
           incremental_flag=""
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.action }}" = "synchronize" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$EVENT_ACTION" = "synchronize" ]; then
             incremental_flag="--incremental"
           fi
-          case "${{ github.event.comment.body }}" in
-            *"-i"*) incremental_flag="--incremental" ;;
+          # Eerste regel van de comment, UITSLUITEND via env: een comment-body
+          # mag nooit in het script geinterpoleerd worden -- $(...) zou dan
+          # uitvoeren met de rechten van deze job (bevinding op #20).
+          first_line=$(printf '%s\n' "${COMMENT_BODY:-}" | head -1)
+          case "$first_line" in
+            "/review -i"|"/review -i "*|"/review2 -i"|"/review2 -i "*)
+              incremental_flag="--incremental" ;;
           esac
           python3 pr-piet/scripts/submit_review.py \
             --pr-number "${{ inputs.pr_number }}" \
