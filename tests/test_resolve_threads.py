@@ -567,6 +567,25 @@ class TestSummaryLine(unittest.TestCase):
         self.assertIn("(threads: 0 van 1 opgeruimd", err)
         self.assertIn("sluiten mislukte", err)
 
+class TestHeadMoved(unittest.TestCase):
+    """Een verschoven head maakt de bevindingenset ongeldig voor de opruiming.
+
+    Regressie op #18 (`Stale head`): de review post op de head van vóór de
+    modelcall, de opruiming kijkt daarna naar de levende threadlijst.
+    """
+
+    def test_same_head_may_clean(self):
+        self.assertFalse(sr.head_moved("abc123", "abc123"))
+
+    def test_moved_head_blocks(self):
+        self.assertTrue(sr.head_moved("abc123", "def456"))
+
+    def test_unknown_head_blocks(self):
+        for reviewed, current in (("", "abc123"), ("abc123", ""), ("", "")):
+            with self.subTest(reviewed=reviewed, current=current):
+                self.assertTrue(sr.head_moved(reviewed, current),
+                                "onbekend is fail-closed")
+
 
 if __name__ == "__main__":
     unittest.main()

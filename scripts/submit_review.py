@@ -287,6 +287,19 @@ def _parse_ts(value: str):
     return parsed.astimezone(timezone.utc)
 
 
+def head_moved(reviewed_sha: str, current_sha: str) -> bool:
+    """Is de head verschoven sinds de analyse?
+
+    De review post op de head van vóór de modelcall; de opruiming kijkt daarna
+    naar de levende threadlijst. Ligt er een push tussen, dan beoordelen we
+    threads van nieuwer werk met een oude bevindingenset (#18). Onbekend telt
+    als "verschoven": dan ruimen we niet op.
+    """
+    if not reviewed_sha or not current_sha:
+        return True
+    return reviewed_sha != current_sha
+
+
 def posted_by_bot(posted: dict | None) -> bool:
     """Is de review die we net postten door een BOT gedaan?
 
@@ -1677,6 +1690,19 @@ def main() -> int:
         if not args.since:
             print("(threads niet opgeruimd: geen run-starttijd, dus geen "
                   "betrouwbare grens)", file=sys.stderr)
+            return
+        # De head kan tijdens de modelcall zijn verschoven; dan hoort deze
+        # bevindingenset niet bij de threads die we nu zien.
+        try:
+            current_sha = get_pr_head_sha(repo, args.pr_number, token)
+        except Exception as error:  # noqa: BLE001
+            print(f"(threads niet opgeruimd: head niet te lezen: {error})",
+                  file=sys.stderr)
+            return
+        if head_moved(commit_sha, current_sha):
+            print(f"(threads niet opgeruimd: head verschoof van "
+                  f"{(commit_sha or '?')[:8]} naar {(current_sha or '?')[:8]})",
+                  file=sys.stderr)
             return
         resolve_superseded_threads(
             repo, args.pr_number, token, state, login,
