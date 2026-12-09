@@ -10,6 +10,7 @@ Run: python3 -m unittest tests.test_comment_command_guard -v
 
 from __future__ import annotations
 
+import pathlib
 import sys
 import unittest
 from pathlib import Path
@@ -189,3 +190,144 @@ class TestWorkflowGuardStep(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNoInlineCommentBody(unittest.TestCase):
+    """Een comment-body mag NOOIT inline in een run-block staan.
+
+    Regressie op #20: `case "${{ github.event.comment.body }}" in` liet een
+    comment met `$(...)` uitvoeren met de rechten van de review-job. De body
+    hoort via `env:` te gaan, zoals elders in het bestand al gebeurt.
+    """
+
+    @staticmethod
+    def _workflow():
+        import pathlib
+        import yaml
+        path = pathlib.Path(__file__).resolve().parents[1] / ".github/workflows/reusable-pr-piet.yml"
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    def test_no_run_block_interpolates_the_comment_body(self):
+        offenders = []
+        for job, spec in (self._workflow().get("jobs") or {}).items():
+            for step in spec.get("steps") or []:
+                run = step.get("run") or ""
+                if "github.event.comment.body" in run:
+                    offenders.append(f"{job}/{step.get('name', '?')}")
+        self.assertEqual(offenders, [],
+                         "comment-body hoort via env:, niet inline in run:")
+
+    def test_a_broken_detector_fails_closed(self):
+        """Lukt de detectie niet, dan geldt de review als incrementeel.
+
+        "Onbekend" mag nooit als "volledig" gelden: dan ruimt de opruiming
+        threads op met een halve bevindingenset (bevinding op #20).
+        """
+        import subprocess
+        run = next(r for r in [
+            step.get("run") or ""
+            for spec in (self._workflow().get("jobs") or {}).values()
+            for step in spec.get("steps") or []
+        ] if 'incremental_flag="--incremental"' in r)
+        block = run[run.index("detect_rc=0"):run.index("--pr-number")]
+        block = block.replace("pr-piet/scripts/detect_incremental.py",
+                              "/nonexistent/detect_incremental.py")
+        script = ('incremental_flag=""\n' + block
+                  + '\nprintf "%s" "$incremental_flag"')
+        out = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin", "COMMENT_BODY": "/review"})
+        self.assertEqual(out.stdout, "--incremental",
+                         "een kapotte detector moet niet opruimen")
+
+
+    def test_a_crashing_detector_fails_closed(self):
+        """Een crash geeft exit 1; dat mag geen 'volledig' zijn."""
+        import subprocess
+        import tempfile
+        run = next(r for r in [
+            step.get("run") or ""
+            for spec in (self._workflow().get("jobs") or {}).values()
+            for step in spec.get("steps") or []
+        ] if 'incremental_flag="--incremental"' in r)
+        block = run[run.index("detect_rc=0"):run.index("--pr-number")]
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
+            fh.write("raise SystemExit(1)\n")
+            crashing = fh.name
+        try:
+            block = block.replace("pr-piet/scripts/detect_incremental.py", crashing)
+            script = ('incremental_flag=""\n' + block
+                      + '\nprintf "%s" "$incremental_flag"')
+            out = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True,
+                env={"PATH": "/usr/bin:/bin", "COMMENT_BODY": "/review"})
+            self.assertEqual(out.stdout, "--incremental",
+                             "een crash (exit 1) mag niet als volledig gelden")
+        finally:
+            import os
+            os.unlink(crashing)
+
+    def test_the_incremental_flag_is_computed_from_env(self):
+        runs = [step.get("run") or ""
+                for spec in (self._workflow().get("jobs") or {}).values()
+                for step in spec.get("steps") or []]
+        flagged = [r for r in runs if 'incremental_flag="--incremental"' in r]
+        self.assertTrue(flagged, "de incrementele vlag wordt niet meer gezet")
+        for run in flagged:
+            self.assertNotIn("github.event.comment.body", run,
+                             "de body mag niet inline staan")
+            # Token-scan over de hele body: over-detecteren is veilig,
+            # onder-detecteren niet (bevindingen op #20).
+            # De detector volgt shlex EN str.split van de fork.
+            self.assertIn("detect_incremental.py", run)
+
+    def test_the_flag_survives_every_command_shape(self):
+        """Een gemiste -i laat een DELTA-review als volledig opruimen.
+
+        Daarom een token-scan over de hele body in plaats van een
+        eerste-regel-parse: over-detecteren is veilig (niet opruimen),
+        onder-detecteren is fout (#20).
+        """
+        import subprocess
+        run = next(r for r in [
+            step.get("run") or ""
+            for spec in (self._workflow().get("jobs") or {}).values()
+            for step in spec.get("steps") or []
+        ] if 'incremental_flag="--incremental"' in r)
+        start = run.index("detect_rc=0")
+        block = run[start:run.index("--pr-number")]
+        # In de workflow staat de clone als pr-piet/ in de workspace; in de test
+        # wijst hetzelfde script naar onze eigen checkout.
+        root = pathlib.Path(__file__).resolve().parents[1]
+        block = block.replace("pr-piet/scripts/detect_incremental.py",
+                              str(root / "scripts/detect_incremental.py"))
+        script = 'incremental_flag=""\n' + block + '\nprintf "%s" "$incremental_flag"'
+        cases = (
+            ("/review -i", "--incremental"),
+            ("/review2 -i", "--incremental"),
+            ("/review=z-ai/glm-5.3 -i", "--incremental"),
+            ("/review2=moonshotai/kimi-k3 -i", "--incremental"),
+            ("  /review -i", "--incremental"),
+            ("/review -i\r", "--incremental"),        # trailing CR
+            ("/review\n-i", "--incremental"),          # -i op een latere regel
+            ("\x0b/review -i", "--incremental"),       # VT
+            ("/review", ""),
+            ("non-issue", ""),
+            ("/review $(echo -i)", ""),
+            ("/review -i $(touch /tmp/pr-piet-canary-x)", "--incremental"),
+            # Unicode-spaties: bash' [[:space:]] kent ze niet, pr-agent's
+            # splitser wel -- dus zonder de PCRE-tak zou dit openvallen (#20).
+            ("/review \u2009-i", "--incremental"),
+            ("/review \u00a0-i", "--incremental"),
+            ("/review \u2002-i", "--incremental"),
+        )
+        for body, expected in cases:
+            with self.subTest(body=body):
+                out = subprocess.run(
+                    ["bash", "-c", script], capture_output=True, text=True,
+                    env={"PATH": "/usr/bin:/bin", "COMMENT_BODY": body},
+                )
+                self.assertEqual(out.stdout, expected, out.stderr)
+                self.assertNotIn("PWNED", out.stderr)
+        self.assertFalse(__import__("pathlib").Path("/tmp/pr-piet-canary-x").exists(),
+                         "de body voerde een commando uit")

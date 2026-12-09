@@ -558,6 +558,12 @@ jobs:
         if: steps.cmdguard.outputs.proceed == 'true' && steps.pr-state.outputs.closed != 'true' && steps.cmdguard.outputs.command != 'review2'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # De comment-body gaat via env, nooit inline in het script: een
+          # geinterpoleerde body laat $(...) uitvoeren met de rechten van deze
+          # job (bevinding op #20).
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action || '' }}
+          COMMENT_BODY: ${{ github.event.comment.body || '' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           REVIEW_JSON: ${{ steps.pr-agent.outputs.review }}
           # Single-call-modus: suggesties halen uit de review-body i.p.v. uit
@@ -583,9 +589,34 @@ jobs:
           # run de foutoutput van een andere PR print.
           out_path="$(mktemp -t pr-agent-submit.XXXXXXXX.out)"
           err_path="$(mktemp -t pr-agent-submit.XXXXXXXX.err)"
+          # Incrementeel = push-trigger (synchronize) of een handmatige
+          # "/review -i". Zonder dit signaal kan submit_review.py het niet weten:
+          # de workflow zet publish_output=false, dus er is geen review-comment
+          # om een incrementele marker in te vinden.
+          incremental_flag=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$EVENT_ACTION" = "synchronize" ]; then
+            incremental_flag="--incremental"
+          fi
+          # De body komt UITSLUITEND via env: een geinterpoleerde comment-body
+          # laat $(...) uitvoeren met de rechten van deze job (bevinding #20).
+          # Draait deze review alleen over de delta? scripts/detect_incremental.py
+          # volgt beide parsers van de fork (str.split voor push_commands,
+          # shlex voor een comment-body). Over-detecteren is veilig (niet
+          # opruimen); onder-detecteren laat een delta-review als volledig
+          # gelden (#20). De body komt via env en wordt nooit uitgevoerd.
+          detect_rc=0
+          python3 pr-piet/scripts/detect_incremental.py || detect_rc=$?
+          # Alleen exit 3 betekent "volledig". Al het andere telt als
+          # incrementeel: 0 is onze eigen "ja", maar ook een crash (python
+          # geeft 1), een ontbrekend script (python geeft 2) en een timeout.
+          # "Onbekend" mag nooit als "volledig" gelden (#20).
+          if [ "$detect_rc" != "3" ]; then
+            incremental_flag="--incremental"
+          fi
           python3 pr-piet/scripts/submit_review.py \
             --pr-number "${{ inputs.pr_number }}" \
             --heading "PR-Piet Review (tier 1)" \
+            ${incremental_flag} \
             --since "${{ steps.ts.outputs.since }}" \
             --model "${{ steps.model.outputs.model_label }}" \
             ${json_arg} \

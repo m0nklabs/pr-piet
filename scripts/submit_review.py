@@ -255,17 +255,28 @@ def threads_to_resolve(
     return doomed
 
 
-def review_is_incremental(body: str, had_fresh_body: bool) -> bool:
-    """Dekt deze review alleen de delta (of is de body niet eens vers)?
+def review_is_incremental(body: str, had_fresh_body: bool, flag: bool = False) -> bool:
+    """Dekt deze review alleen de delta?
 
-    Een stale body kan de FULL-marker dragen terwijl de run incrementeel was,
-    dus `not had_fresh_body` telt zelfstandig als "niet de hele PR bekeken".
+    De workflow zegt het expliciet (`--incremental`) wanneer hij zelf een
+    push-trigger of `/review -i` doorgeeft; dat is het enige betrouwbare
+    signaal. Marker-detectie in de body blijft als tweede bron werken, maar
+    `not had_fresh_body` is eruit: deze stack zet `publish_output: "false"`,
+    dus pr-agent post nooit een verse guide-comment en die voorwaarde was
+    daardoor ALTIJD waar — de opruiming sloeg zichzelf org-breed af
+    (bevinding 2026-12-08 op oelala #256).
+
+    Alleen een lege body zonder vlag en zonder verse comment geldt als
+    incrementeel. Let op: de workflow-vlag is in deze stack het enige
+    betrouwbare signaal -- er is geen verse guide-comment om markers in te
+    vinden (publish_output=false).
     """
-    if not had_fresh_body:
+    if flag:
         return True
     text = body or ""
-    return ("pr-agent:review:incremental" in text
-            or "Incremental PR Reviewer Guide" in text)
+    if "pr-agent:review:incremental" in text or "Incremental PR Reviewer Guide" in text:
+        return True
+    return not text.strip() and not had_fresh_body
 
 
 def _parse_ts(value: str):
@@ -1258,6 +1269,12 @@ def main() -> int:
     parser.add_argument("--heading", default="PR Reviewer Guide",
                         help="heading van de pr-agent review-comment (fallback body)")
     parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help="Deze review dekt alleen de delta (push-trigger of /review -i); "
+             "dan worden geen threads opgeruimd.",
+    )
+    parser.add_argument(
         "--keep-threads",
         action="store_true",
         help="Laat bestaande review-threads open (standaard worden eigen, "
@@ -1680,7 +1697,8 @@ def main() -> int:
             return
         # Een stale (niet-verse) body kan de FULL-marker dragen terwijl de run
         # incrementeel was; zonder had_fresh_body zou de poort dan opengaan.
-        incremental = review_is_incremental(body or "", had_fresh_body)
+        incremental = review_is_incremental(body or "", had_fresh_body,
+                                            flag=args.incremental)
         if not cleanup_allowed(keep_threads=args.keep_threads, state_ok=state_ok,
                                review_is_incremental=incremental):
             print("(threads niet opgeruimd: "

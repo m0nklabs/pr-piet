@@ -276,8 +276,17 @@ class TestIncrementalGate(unittest.TestCase):
             "<!-- pr-agent:review:incremental -->", True))
         self.assertTrue(sr.review_is_incremental("## Incremental PR Reviewer Guide", True))
 
-    def test_stale_body_blocks_even_when_it_looks_full(self):
-        self.assertTrue(sr.review_is_incremental("## PR-Piet review", False))
+    def test_the_workflow_flag_always_blocks(self):
+        self.assertTrue(sr.review_is_incremental("## PR-Piet review", True, flag=True))
+
+    def test_a_full_review_is_not_blocked_by_a_missing_guide_comment(self):
+        """Regressie op oelala #256: publish_output=false betekent geen verse
+        guide-comment, en dat mag een volledige review niet als incrementeel
+        bestempelen -- anders slaat de opruiming zichzelf altijd af."""
+        self.assertFalse(sr.review_is_incremental("## PR-Piet review", False))
+
+    def test_an_empty_body_without_a_comment_counts_as_incremental(self):
+        self.assertTrue(sr.review_is_incremental("", False))
 
 class TestBotIdentity(unittest.TestCase):
     """Een mens met dezelfde login als een app mag nooit als "ons" gelden.
