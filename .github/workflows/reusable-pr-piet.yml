@@ -247,6 +247,9 @@ jobs:
       pull-requests: write
     outputs:
       tier1_clean: ${{ steps.detect.outputs.tier1_clean }}
+      # Plan voor de aparte resolve-job: deze job heeft contents:read en mag
+      # resolveReviewThread niet uitvoeren (oelala #256).
+      resolve_plan: ${{ steps.resolve-plan.outputs.plan }}
       pending_cr: ${{ steps.pending-cr.outputs.pending_cr }}
       command: ${{ steps.cmdguard.outputs.command }}
     steps:
@@ -617,6 +620,7 @@ jobs:
             --pr-number "${{ inputs.pr_number }}" \
             --heading "PR-Piet Review (tier 1)" \
             ${incremental_flag} \
+            --resolve-plan-out "${{ runner.temp }}/resolve-plan.json" \
             --since "${{ steps.ts.outputs.since }}" \
             --model "${{ steps.model.outputs.model_label }}" \
             ${json_arg} \
@@ -663,6 +667,16 @@ jobs:
             exit 1
           fi
           exit 0
+
+      - name: Plan voor thread-opruiming als output
+        id: resolve-plan
+        if: always()
+        run: |
+          plan=""
+          if [ -f "${{ runner.temp }}/resolve-plan.json" ]; then
+            plan="$(cat "${{ runner.temp }}/resolve-plan.json")"
+          fi
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
 
       - name: Detecteer tier-1 resultaat (clean of findings)
         id: detect
@@ -1073,3 +1087,41 @@ jobs:
               --pr-number "${{ inputs.pr_number }}" \
               --state failed || true
           fi
+
+  # De review-job heeft `contents: read` en mag resolveReviewThread niet
+  # uitvoeren ("Resource not accessible by integration", oelala #256). Deze job
+  # krijgt precies die ene extra permissie en doet niets anders dan de
+  # mutaties op het plan dat de review-stap al heeft berekend: geen model,
+  # geen PR-code, geen oordeel over wat er gesloten moet worden.
+  resolve_threads:
+    needs: [review_tier1, review_tier2]
+    if: always() && needs.review_tier1.result != 'skipped'
+    runs-on: self-hosted
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: pr-piet-resolve-${{ inputs.pr_number }}-${{ github.event_name }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout pr-piet scripts
+        uses: actions/checkout@v4
+        with:
+          repository: m0nklabs/pr-piet
+          ref: ${{ inputs.pr_piet_ref }}
+          path: pr-piet
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Threads sluiten volgens plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLAN: ${{ needs.review_tier1.outputs.resolve_plan }}
+        run: |
+          if [ -z "${PLAN:-}" ]; then
+            echo "(geen plan: niets op te ruimen)"
+            exit 0
+          fi
+          printf '%s' "$PLAN" > "${{ runner.temp }}/plan.json"
+          python3 pr-piet/scripts/resolve_threads.py \
+            --ids-file "${{ runner.temp }}/plan.json"

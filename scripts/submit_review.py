@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import urllib.error
@@ -380,7 +381,7 @@ def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
 
 def resolve_superseded_threads(
     repo: str, pr_number: str, token: str, state: list[dict], self_login: str,
-    self_tier: int = 1, run_started_at: str = "",
+    self_tier: int = 1, run_started_at: str = "", plan_out: str = "",
 ) -> None:
     """Sluit de threads die deze run achterhaald heeft. Faalt nooit hard.
 
@@ -411,6 +412,16 @@ def resolve_superseded_threads(
                 or datetime.max.replace(tzinfo=timezone.utc)) >= cutoff
         }
         doomed = [t for t in doomed if t not in recent]
+
+        # De workflow geeft `contents: read` aan deze job, en de
+        # resolve-mutatie vereist `contents: write`. Daarom schrijft deze job
+        # alleen een PLAN; een aparte job met de minimale extra permissie voert
+        # de mutaties uit (operator-besluit 2026-12-09).
+        if plan_out:
+            Path(plan_out).write_text(json.dumps(doomed), encoding="utf-8")
+            print(f"(threads: plan van {len(doomed)} geschreven naar {plan_out})",
+                  file=sys.stderr)
+            return
 
         closed = 0
         for thread_id in doomed:
@@ -1275,6 +1286,14 @@ def main() -> int:
              "dan worden geen threads opgeruimd.",
     )
     parser.add_argument(
+        "--resolve-plan-out",
+        default="",
+        help="Schrijf de thread-IDs die opgeruimd moeten worden als JSON naar "
+             "dit pad in plaats van ze zelf te sluiten. De workflow doet dit: "
+             "de review-job heeft contents:read, de resolve-mutatie vereist "
+             "contents:write.",
+    )
+    parser.add_argument(
         "--keep-threads",
         action="store_true",
         help="Laat bestaande review-threads open (standaard worden eigen, "
@@ -1725,6 +1744,7 @@ def main() -> int:
         resolve_superseded_threads(
             repo, args.pr_number, token, state, login,
             self_tier=comment_tier, run_started_at=args.since,
+            plan_out=args.resolve_plan_out,
         )
 
     # 5. POST review
