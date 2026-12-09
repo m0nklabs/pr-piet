@@ -1150,7 +1150,10 @@ def build_inline_comments(review_data: dict, tier: int = 1) -> list:
             continue
         body = f"**{header}**\n\n{content}" if header != "Issue" else content
         comment = {"path": path, "line": end_line, "side": "RIGHT", "body": body}
-        fix = (issue.get("suggested_fix") or "").strip()
+        # Onze fork vroeg `suggested_fix`; upstream (en dus de gesynchroniseerde
+        # fork) gebruikt `improved_code` met `existing_code` ernaast. Beide
+        # lezen houdt de Apply-knop werken vóór én ná die sync.
+        fix = (issue.get("suggested_fix") or issue.get("improved_code") or "").strip()
         if fix:
             comment["body"] = f"{body}\n\n```suggestion\n{fix}\n```"
         # Herkomstmarkering als ALLERLAATSTE regel, en de parser ankerT op het
