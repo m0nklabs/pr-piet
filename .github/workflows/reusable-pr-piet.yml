@@ -1115,7 +1115,10 @@ jobs:
       !cancelled() && needs.review_tier1.result == 'success'
       && (needs.review_tier1.outputs.resolve_plan != ''
           || needs.review_tier2.outputs.tier2_plan != '')
-    runs-on: self-hosted
+    # Linux is verplicht: de stap gebruikt een bash-loop, en op een Windows
+    # self-hosted runner draait de default PowerShell-shell die dat niet kan
+    # (bevinding op #22). De andere jobs doen hetzelfde.
+    runs-on: [self-hosted, Linux]
     permissions:
       contents: write
       pull-requests: write

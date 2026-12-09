@@ -33,6 +33,12 @@ class TestResolveJob(unittest.TestCase):
             self.assertEqual(perms.get("contents"), "read",
                              f"{name} mag geen schrijfrechten op de inhoud")
 
+    def test_the_resolve_job_runs_on_linux(self):
+        """De stap is bash; een Windows-runner zou hem niet kunnen parsen."""
+        runs_on = self.jobs["resolve_threads"]["runs-on"]
+        labels = runs_on if isinstance(runs_on, list) else [runs_on]
+        self.assertIn("Linux", labels)
+
     def test_the_resolve_job_runs_no_model_and_no_pr_code(self):
         job = self.jobs["resolve_threads"]
         runs = " ".join(step.get("run") or "" for step in job["steps"])
