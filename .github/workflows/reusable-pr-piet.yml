@@ -1153,5 +1153,7 @@ jobs:
             [ -z "$p" ] && continue
             printf '%s' "$p" > "${{ runner.temp }}/plan.json"
             python3 pr-piet/scripts/resolve_threads.py \
-              --ids-file "${{ runner.temp }}/plan.json" || true
+              --ids-file "${{ runner.temp }}/plan.json" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --pr-number "${{ inputs.pr_number }}" || true
           done

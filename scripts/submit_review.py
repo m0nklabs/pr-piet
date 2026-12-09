@@ -382,6 +382,7 @@ def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
 def resolve_superseded_threads(
     repo: str, pr_number: str, token: str, state: list[dict], self_login: str,
     self_tier: int = 1, run_started_at: str = "", plan_out: str = "",
+    reviewed_sha: str = "",
 ) -> None:
     """Sluit de threads die deze run achterhaald heeft. Faalt nooit hard.
 
@@ -418,7 +419,11 @@ def resolve_superseded_threads(
         # alleen een PLAN; een aparte job met de minimale extra permissie voert
         # de mutaties uit (operator-besluit 2026-12-09).
         if plan_out:
-            Path(plan_out).write_text(json.dumps(doomed), encoding="utf-8")
+            # De head meeschrijven: de uitvoerende job is een aparte run-stap en
+            # moet zelf kunnen zien of het plan nog bij de huidige head hoort
+            # (bevinding op #22: head_moved beschermde alleen het MAKEN).
+            Path(plan_out).write_text(
+                json.dumps({"sha": reviewed_sha, "ids": doomed}), encoding="utf-8")
             print(f"(threads: plan van {len(doomed)} geschreven naar {plan_out})",
                   file=sys.stderr)
             return
@@ -1744,7 +1749,7 @@ def main() -> int:
         resolve_superseded_threads(
             repo, args.pr_number, token, state, login,
             self_tier=comment_tier, run_started_at=args.since,
-            plan_out=args.resolve_plan_out,
+            plan_out=args.resolve_plan_out, reviewed_sha=commit_sha,
         )
 
     # 5. POST review

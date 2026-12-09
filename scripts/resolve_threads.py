@@ -52,10 +52,25 @@ def resolve(thread_id: str, token: str) -> tuple[bool, str]:
     return False, f"isResolved={thread.get('isResolved')!r}"
 
 
+def pr_head(repo: str, pr_number: str, token: str) -> str:
+    url = f"https://api.github.com/repos/{repo}/pulls/{pr_number}"
+    request = urllib.request.Request(
+        url, headers={"Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "pr-piet-resolve-threads"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return (json.loads(response.read().decode("utf-8")).get("head") or {}).get("sha", "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ids-file", required=True,
                         help="JSON-lijst met thread-IDs (het plan)")
+    parser.add_argument("--repo", default="", help="owner/name (voor de head-controle)")
+    parser.add_argument("--pr-number", default="", help="PR-nummer (voor de head-controle)")
     parser.add_argument("--token", default="",
                         help="GitHub-token (default: GITHUB_TOKEN uit de omgeving)")
     args = parser.parse_args(argv[1:])
@@ -66,13 +81,26 @@ def main(argv: list[str]) -> int:
         print("::error::geen GITHUB_TOKEN", file=sys.stderr)
         return 2
     try:
-        ids = json.loads(open(args.ids_file, encoding="utf-8").read() or "[]")
+        plan = json.loads(open(args.ids_file, encoding="utf-8").read() or "{}")
     except (OSError, ValueError) as error:
         print(f"::error::plan onleesbaar: {error}", file=sys.stderr)
         return 2
-    if not isinstance(ids, list):
-        print("::error::plan is geen lijst", file=sys.stderr)
+    if isinstance(plan, list):  # ouder plan zonder head: weigeren
+        print("::error::plan heeft geen head; niets opgeruimd", file=sys.stderr)
         return 2
+    ids = plan.get("ids") or []
+    reviewed = plan.get("sha") or ""
+    if not isinstance(ids, list):
+        print("::error::plan.ids is geen lijst", file=sys.stderr)
+        return 2
+    # Is de head intussen verschoven? Dan hoort dit plan niet meer bij wat er nu
+    # staat, en sluiten we niets (bevinding op #22).
+    if args.repo and args.pr_number:
+        current = pr_head(args.repo, args.pr_number, token)
+        if not reviewed or not current or current != reviewed:
+            print(f"(niets opgeruimd: head verschoof van "
+                  f"{(reviewed or '?')[:8]} naar {(current or '?')[:8]})")
+            return 0
     if not ids:
         print("(geen threads op te ruimen)")
         return 0
