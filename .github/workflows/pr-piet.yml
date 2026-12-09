@@ -6,8 +6,13 @@ on:
   issue_comment:
     types: [created, edited]
 
+# Plafond voor de reusable workflow. `contents: write` is nodig voor de
+# resolve_threads-job (resolveReviewThread eist het; de review-jobs zelf
+# blijven expliciet op contents: read en kunnen dus niets schrijven).
+# Een geneste job die meer vraagt dan dit plafond laat de hele workflow
+# falen bij het laden, dus dit blok moet meelopen met reusable-pr-piet.yml.
 permissions:
-  contents: read
+  contents: write
   issues: write
   pull-requests: write
 

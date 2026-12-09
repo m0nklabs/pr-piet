@@ -246,6 +246,7 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
+      tier2_plan: ${{ steps.resolve-plan.outputs.plan }}
       tier1_clean: ${{ steps.detect.outputs.tier1_clean }}
       # Plan voor de aparte resolve-job: deze job heeft contents:read en mag
       # resolveReviewThread niet uitvoeren (oelala #256).
@@ -791,6 +792,8 @@ jobs:
     needs: [review_tier1]
     if: ${{ (inputs.enable_tier2 && needs.review_tier1.outputs.tier1_clean == 'true' && needs.review_tier1.outputs.pending_cr != 'true' && needs.review_tier1.outputs.no_reviewable != 'true') || needs.review_tier1.outputs.command == 'review2' }}
     runs-on: [self-hosted, Linux]
+    outputs:
+      tier2_plan: ${{ steps.resolve-plan.outputs.plan }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -964,6 +967,7 @@ jobs:
           python3 pr-piet/scripts/submit_review.py \
             --pr-number "${{ inputs.pr_number }}" \
             --heading "PR-Piet Review (tier 2)" \
+            --resolve-plan-out "${{ runner.temp }}/resolve-plan-t2.json" \
             --since "${{ steps.ts.outputs.since }}" \
             --model "${{ steps.model.outputs.model_label }}" \
             ${json_arg} \
@@ -1088,6 +1092,16 @@ jobs:
               --state failed || true
           fi
 
+      - name: Plan voor thread-opruiming als output
+        id: resolve-plan
+        if: always()
+        run: |
+          plan=""
+          if [ -f "${{ runner.temp }}/resolve-plan-t2.json" ]; then
+            plan="$(cat "${{ runner.temp }}/resolve-plan-t2.json")"
+          fi
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+
   # De review-job heeft `contents: read` en mag resolveReviewThread niet
   # uitvoeren ("Resource not accessible by integration", oelala #256). Deze job
   # krijgt precies die ene extra permissie en doet niets anders dan de
@@ -1095,7 +1109,12 @@ jobs:
   # geen PR-code, geen oordeel over wat er gesloten moet worden.
   resolve_threads:
     needs: [review_tier1, review_tier2]
-    if: always() && needs.review_tier1.result != 'skipped'
+    # Niet bij een geannuleerde run: dan kan het plan van vóór de cancel
+    # toegepast worden op een head die niet meer de onze is (bevinding op #22).
+    if: >-
+      !cancelled() && needs.review_tier1.result == 'success'
+      && (needs.review_tier1.outputs.resolve_plan != ''
+          || needs.review_tier2.outputs.tier2_plan != '')
     runs-on: self-hosted
     permissions:
       contents: write
@@ -1105,7 +1124,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout pr-piet scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           repository: m0nklabs/pr-piet
           ref: ${{ inputs.pr_piet_ref }}
@@ -1116,12 +1135,23 @@ jobs:
       - name: Threads sluiten volgens plan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PLAN: ${{ needs.review_tier1.outputs.resolve_plan }}
+          PLAN_T1: ${{ needs.review_tier1.outputs.resolve_plan }}
+          PLAN_T2: ${{ needs.review_tier2.outputs.tier2_plan }}
         run: |
-          if [ -z "${PLAN:-}" ]; then
+          merged=""
+          for p in "${PLAN_T1:-}" "${PLAN_T2:-}"; do
+            [ -z "$p" ] && continue
+            merged="$merged$p"
+          done
+          if [ -z "$merged" ]; then
             echo "(geen plan: niets op te ruimen)"
             exit 0
           fi
-          printf '%s' "$PLAN" > "${{ runner.temp }}/plan.json"
-          python3 pr-piet/scripts/resolve_threads.py \
-            --ids-file "${{ runner.temp }}/plan.json"
+          # Beide plannen zijn JSON-lijsten; samenvoegen kan niet met tekst,
+          # dus elk plan gaat apart door het script.
+          for p in "${PLAN_T1:-}" "${PLAN_T2:-}"; do
+            [ -z "$p" ] && continue
+            printf '%s' "$p" > "${{ runner.temp }}/plan.json"
+            python3 pr-piet/scripts/resolve_threads.py \
+              --ids-file "${{ runner.temp }}/plan.json" || true
+          done
