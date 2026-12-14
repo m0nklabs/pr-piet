@@ -49,6 +49,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -73,7 +74,7 @@ def _request(method: str, url: str, token: str, payload: dict | None = None) -> 
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.load(resp)
+            raw = resp.read()
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -81,6 +82,9 @@ def _request(method: str, url: str, token: str, payload: dict | None = None) -> 
         except Exception:  # noqa: BLE001
             pass
         raise RuntimeError(f"GitHub API {exc.code} op {url}: {detail}") from exc
+    # A successful DELETE answers 204 with no body; json.load() raised on it,
+    # which made a completed delete look like a failed one.
+    return json.loads(raw) if raw else {}
 
 
 GRAPHQL = f"{API}/graphql"
@@ -479,6 +483,19 @@ def _review_marker(commit_sha: str) -> str:
     return f"<!-- pr-piet-review:v1 head={commit_sha} -->"
 
 
+def _review_on_head(rv: dict, commit_sha: str) -> bool:
+    """Whether this formal review belongs to this head.
+
+    Only bot reviews count. Either the marker in the body, or (for older
+    reviews without one) the same commit_id.
+    """
+    if not (rv.get("user") or {}).get("login", "").endswith("[bot]"):
+        return False
+    return _review_marker(commit_sha) in (rv.get("body") or "") or (
+        rv.get("commit_id") or ""
+    ) == commit_sha
+
+
 def find_reviews_for_head(
     repo: str, pr_number: str, token: str, commit_sha: str
 ) -> list[dict]:
@@ -491,7 +508,6 @@ def find_reviews_for_head(
     if not commit_sha:
         return []
     found: list[dict] = []
-    marker = _review_marker(commit_sha)
     page = 1
     while True:
         url = f"{API}/repos/{repo}/pulls/{pr_number}/reviews?per_page=100&page={page}"
@@ -499,10 +515,7 @@ def find_reviews_for_head(
         if not isinstance(reviews, list):
             break
         for rv in reviews:
-            if not (rv.get("user") or {}).get("login", "").endswith("[bot]"):
-                continue
-            body = rv.get("body") or ""
-            if marker in body or (rv.get("commit_id") or "") == commit_sha:
+            if _review_on_head(rv, commit_sha):
                 found.append(rv)
         if len(reviews) < 100:
             break
@@ -731,6 +744,240 @@ def minutes_since(timestamp: str) -> float | None:
     if submitted.tzinfo is None:
         submitted = submitted.replace(tzinfo=timezone.utc)
     return (datetime.now(timezone.utc) - submitted).total_seconds() / 60.0
+
+
+# ---------------------------------------------------------------------------
+# Dedupe as a predicate: the rule the checks in main() apply, callable on an
+# already fetched review list. main() runs it again while holding the review
+# lock, where the list it sees is the decisive one.
+# ---------------------------------------------------------------------------
+
+def _blocking_review(
+    reviews: list[dict], head: str, model: str, window_minutes: float | None
+) -> tuple[dict, float | None] | None:
+    """The review that makes a new one a duplicate, with its age, or None.
+
+    ``window_minutes is None`` is the fallback route (no fresh review JSON):
+    any earlier bot review of this head blocks, whatever its model or age,
+    which is what ``already_reviewed`` decides. A number is the fresh-JSON
+    route: only a review of the same model inside the window blocks, and a
+    window of 0 never blocks.
+    """
+    if window_minutes is not None and window_minutes <= 0:
+        return None
+    for review in reviews or []:
+        if not _review_on_head(review, head):
+            continue
+        age = minutes_since(review.get("submitted_at") or "")
+        if window_minutes is None:
+            # The fallback route never posts a second opinion, so a review by
+            # another model is just as much a duplicate here.
+            return review, age
+        if (
+            model_in_body(review.get("body") or "") == (model or "")
+            and age is not None
+            and age <= window_minutes
+        ):
+            return review, age
+    return None
+
+
+def must_post(
+    reviews: list[dict], head: str, model: str, window_minutes: float | None
+) -> bool:
+    """True when nothing on this head already makes this post a duplicate."""
+    return _blocking_review(reviews, head, model, window_minutes) is None
+
+
+# ---------------------------------------------------------------------------
+# Review lock: one run at a time posts a review for this (PR, head_sha).
+#
+# The dedupe above is a check-then-act: two runs that both pass it both post
+# (docs/design-review-lock.md). This lock is held from just before the first
+# POST until the review exists, so a run that acquires it afterwards finds that
+# review in the re-check under the lock.
+# ---------------------------------------------------------------------------
+
+LOCK_ATTEMPTS = 6
+LOCK_WAIT_SECONDS = 5
+# Age at which the lock of a provably dead run may be reaped.
+LOCK_REAP_AGE_MINUTES = 5.0
+# A lock older than this cannot belong to a live owner: the review job's cap is
+# 60 minutes, so this sits above any run that could still be posting. It is the
+# only way to retire a lock whose run cannot be read (no `actions: read`).
+LOCK_STALE_MINUTES = 90.0
+
+# A lock comment holds the marker and nothing else. The pattern is anchored to
+# the whole body on purpose: the same marker inside a review, a code fence or a
+# log line describes the lock, it is not one.
+_LOCK_MARKER = re.compile(
+    r"\A\s*<!--\s*pr-piet-lock:v1\s+head=(?P<head>\S+)\s+run=(?P<run>\S+)"
+    r"\s+at=(?P<at>\S+)\s*-->\s*\Z"
+)
+
+
+def review_lock_marker(head: str, run_id: str) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"<!-- pr-piet-lock:v1 head={head} run={run_id} at={stamp} -->"
+
+
+def _parse_lock(comment: dict) -> dict | None:
+    """The lock this comment carries, or None when it carries none."""
+    match = _LOCK_MARKER.match(comment.get("body") or "")
+    if not match:
+        return None
+    return {
+        "id": comment.get("id"),
+        "head": match.group("head"),
+        "run": match.group("run"),
+        "at": match.group("at"),
+        "created_at": comment.get("created_at") or "",
+    }
+
+
+def lock_candidates(comments: list[dict], head: str) -> list[dict]:
+    """Locks for this head, lowest comment id first."""
+    locks: list[dict] = []
+    for comment in comments or []:
+        lock = _parse_lock(comment)
+        if lock is not None and lock["head"] == head and lock["id"] is not None:
+            locks.append(lock)
+    locks.sort(key=lambda lock: lock["id"])
+    return locks
+
+
+def run_is_live(repo: str, run_id: str, token: str, age_minutes: float | None = None) -> bool:
+    """Whether the run behind a lock can still be posting.
+
+    A completed or a cancelled run proves the owner is gone. So does a lock that
+    outlived every possible job: `LOCK_STALE_MINUTES` is above the review job's
+    60-minute cap, so an older lock cannot belong to a live owner.
+
+    The age test is not a fallback for convenience. Reading a run needs
+    `actions: read`, which the review job deliberately does not grant (it holds
+    only contents/issues/pull-requests, so untrusted PR content cannot reach
+    workflow data). Without the age rule a lock left by a cancelled run could
+    never be proven dead, and it would sit on the pull request forever.
+
+    Any other answer — queued, in_progress, an unknown status, an API error
+    before the age limit — counts as live: a lock is only taken from an owner
+    that is provably gone.
+    """
+    if age_minutes is not None and age_minutes > LOCK_STALE_MINUTES:
+        return False
+    try:
+        run = _request("GET", f"{API}/repos/{repo}/actions/runs/{run_id}", token)
+    except Exception:  # noqa: BLE001 - an unprovably dead run counts as live
+        return True
+    return (run or {}).get("status") not in ("completed", "cancelled")
+
+
+def release_review_lock(repo: str, token: str, comment_id: int) -> None:
+    """Delete a lock comment. Raises when GitHub refuses."""
+    _request("DELETE", f"{API}/repos/{repo}/issues/comments/{comment_id}", token)
+
+
+def _reap_dead_locks(repo: str, token: str, dead: list[dict]) -> None:
+    """Delete locks whose owner is dead and that are past the margin.
+
+    Best effort: a lock that survives is not in the way (its owner is dead, so
+    it never blocks) and nothing here may cost the review.
+    """
+    for lock in dead:
+        age = minutes_since(lock.get("created_at") or lock.get("at") or "")
+        if age is None or age < LOCK_REAP_AGE_MINUTES:
+            continue
+        try:
+            release_review_lock(repo, token, lock["id"])
+            print(
+                f"(review-lock {lock['id']} of dead run {lock['run']} reaped)",
+                file=sys.stderr,
+            )
+        except Exception as exc:  # noqa: BLE001 - reaping is never fatal
+            print(
+                f"::warning::review-lock {lock['id']} not reaped: {exc}",
+                file=sys.stderr,
+            )
+
+
+def acquire_review_lock(
+    repo: str, pr_number: str, head: str, token: str, run_id: str
+) -> int | None:
+    """Create this run's lock for ``head`` and return its comment id.
+
+    None means this run holds no lock: after every attempt a live owner was
+    still there, or GitHub refused the comment. The caller then lets the review
+    go through without a lock — a missing review costs more than a rare
+    duplicate.
+    """
+    for attempt in range(1, LOCK_ATTEMPTS + 1):
+        live: list[dict] = []
+        dead: list[dict] = []
+        for lock in lock_candidates(fetch_issue_comments(repo, pr_number, token), head):
+            age = minutes_since(lock.get("at") or "")
+            if run_is_live(repo, lock["run"], token, age):
+                live.append(lock)
+            else:
+                dead.append(lock)
+        _reap_dead_locks(repo, token, dead)
+        if live:
+            print(
+                f"(review-lock: head {head[:8]} is held by run "
+                f"{live[0]['run']} (attempt {attempt}/{LOCK_ATTEMPTS}))",
+                file=sys.stderr,
+            )
+            if attempt < LOCK_ATTEMPTS:
+                time.sleep(LOCK_WAIT_SECONDS)
+            continue
+        try:
+            created = _request(
+                "POST",
+                f"{API}/repos/{repo}/issues/{pr_number}/comments",
+                token,
+                {"body": review_lock_marker(head, run_id)},
+            )
+        except RuntimeError as exc:
+            # A refused comment (permissions, rate limit) is an outcome of this
+            # attempt, not a crash: the review continues without a lock.
+            print(f"::warning::review-lock not created: {exc}",
+                  file=sys.stderr)
+            return None
+        my_id = (created or {}).get("id")
+        if my_id is None:
+            print("::warning::review-lock: GitHub returned no comment id",
+                  file=sys.stderr)
+            return None
+        live_ids = [
+            lock["id"]
+            for lock in lock_candidates(
+                fetch_issue_comments(repo, pr_number, token), head
+            )
+            if run_is_live(
+                repo, lock["run"], token, minutes_since(lock.get("at") or "")
+            )
+        ]
+        if live_ids and min(live_ids) == my_id:
+            print(
+                f"(review-lock: comment {my_id} on head {head[:8]} is this run's)",
+                file=sys.stderr,
+            )
+            return my_id
+        print(
+            f"(review-lock: comment {my_id} lost the tie-break to comment "
+            f"{min(live_ids) if live_ids else '?'} and is removed)",
+            file=sys.stderr,
+        )
+        try:
+            release_review_lock(repo, token, my_id)
+        except Exception as exc:  # noqa: BLE001 - the next attempt decides
+            print(f"::warning::review-lock {my_id} not removed: {exc}",
+                  file=sys.stderr)
+    print(
+        f"::warning::review-lock for head {head[:8]} not acquired after "
+        f"{LOCK_ATTEMPTS} attempts; the review continues without a lock",
+        file=sys.stderr,
+    )
+    return None
 
 
 def get_added_lines_per_file(repo: str, pr_number: str, token: str) -> dict[str, set[int]]:
@@ -1330,6 +1577,14 @@ def main() -> int:
     )
     parser.add_argument("--model", default="",
                         help="model dat deze review maakte (voor de meta-regel)")
+    parser.add_argument(
+        "--no-review-lock",
+        dest="review_lock",
+        action="store_false",
+        help="Post without the per-head review lock. The lock keeps more than "
+             "one run from posting a review for the same (PR, head); turning it "
+             "off leaves only the dedupe checks.",
+    )
     parser.add_argument("--no-body", action="store_true",
                         help="post alleen comments[], geen review-body")
     args = parser.parse_args()
@@ -1339,6 +1594,8 @@ def main() -> int:
     if not token or not repo:
         print("GITHUB_TOKEN en GITHUB_REPOSITORY zijn verplicht", file=sys.stderr)
         return 2
+    # The lock names its owner by run id; Actions sets one on every run.
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
 
     # 1. Review-data: JSON of issue-comment (fallback)
     review_data: dict | None = None
@@ -1763,72 +2020,131 @@ def main() -> int:
             plan_out=args.resolve_plan_out, reviewed_sha=commit_sha,
         )
 
-    # 5. POST review
-    payload: dict = {"event": event}
-    if commit_sha:
-        payload["commit_id"] = commit_sha
-    if body:
-        payload["body"] = body
-    if comments:
-        payload["comments"] = comments
+    # 4f. Review lock (docs/design-review-lock.md): acquired once, before the
+    # first POST, and released in the finally below — after the review and on
+    # every exit path, including the two fallback POSTs of step 5.
+    lock_id: int | None = None
+    if args.review_lock and commit_sha and run_id:
+        try:
+            lock_id = acquire_review_lock(
+                repo, args.pr_number, commit_sha, token, run_id
+            )
+        except Exception as exc:  # noqa: BLE001 - a review always comes first
+            print(f"::warning::review-lock not acquired ({exc}); the review "
+                  f"continues without a lock", file=sys.stderr)
+    elif args.review_lock:
+        print("(review-lock skipped: no head sha or GITHUB_RUN_ID)",
+              file=sys.stderr)
 
     try:
-        result = _request(
-            "POST",
-            f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews",
-            token,
-            payload,
-        )
-    except RuntimeError as exc:
-        # Bij 422 (bv. een inline-locatie niet in de diff) retry zonder
-        # comments — de samenvatting blijft dan als formele review staan.
-        print(f"review met inline comments mislukt: {exc}", file=sys.stderr)
-        # Aparte faalroute: het workflow-token mag in sommige repos geen
-        # APPROVE geven ("GitHub Actions is not permitted to approve pull
-        # requests"). Zonder terugval zou zo'n run GELIJK eindigen zonder
-        # enige review, terwijl de status-thread "no findings" meldt. Dan
-        # liever een COMMENT: de review bestaat, alleen het verdict is zwakker.
-        if event == "APPROVE" and "not permitted to approve" in str(exc):
-            print(
-                "::warning::APPROVE geweigerd door GitHub (workflow-token mag niet "
-                "goedkeuren); teruggevallen op COMMENT. Zet in de repo "
-                "'Allow GitHub Actions to create and approve pull requests' aan "
-                "om de APPROVE-regel te laten werken.",
-                file=sys.stderr,
-            )
+        # 4g. The check that closes the race: read the reviews again while this
+        # run holds the lock. The previous holder released it only after its
+        # review existed, so a duplicate here means another run posted between
+        # our dedupe check and now.
+        if lock_id is not None:
             try:
-                result = _request(
-                    "POST",
-                    f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews",
-                    token,
-                    {"event": "COMMENT", "commit_id": commit_sha or None, "body": body},
+                fresh = find_reviews_for_head(
+                    repo, args.pr_number, token, commit_sha
                 )
-                print(result.get("html_url", "(geen url)"))
-                print("(APPROVE geweigerd; als COMMENT gepost)", file=sys.stderr)
-                _cleanup_threads(result)
-                return 0
-            except RuntimeError as exc_approve:  # noqa: BLE001
-                print(f"terugval op COMMENT mislukte ook: {exc_approve}", file=sys.stderr)
-                return 1
-        if comments and body:
-            try:
-                result = _request(
-                    "POST",
-                    f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews",
-                    token,
-                    {"event": event, "commit_id": commit_sha or None, "body": body},
+                window = (
+                    None if review_data is None else args.dedupe_window_minutes
                 )
-                print(result.get("html_url", "(geen url)"))
-                print("(inline comments overgeslagen: locaties niet in diff)", file=sys.stderr)
-                _cleanup_threads(result)
-                return 0
-            except RuntimeError as exc2:  # noqa: BLE001
-                print(f"review zonder comments mislukt ook: {exc2}", file=sys.stderr)
-        return 1
+                if not must_post(fresh, commit_sha, args.model, window):
+                    review, age = _blocking_review(
+                        fresh, commit_sha, args.model, window
+                    ) or ({}, None)
+                    if age is None:
+                        print(f"(head {commit_sha[:8]} is al formeel gereviewed "
+                              f"in review {review.get('id')} — duplicaat "
+                              f"overgeslagen)", file=sys.stderr)
+                    else:
+                        print(
+                            f"(head {commit_sha[:8]} is {age:.1f} min geleden al "
+                            f"gereviewed in review {review.get('id')} — duplicaat "
+                            f"overgeslagen; een tweede run op dezelfde head "
+                            f"voegt niets toe)",
+                            file=sys.stderr,
+                        )
+                    return 0
+            except Exception as exc:  # noqa: BLE001
+                print(f"could not run the dedupe check ({exc}); continuing",
+                      file=sys.stderr)
 
-    print(result.get("html_url", "(geen url in response)"))
-    _cleanup_threads(result)
-    return 0
+        # 5. POST review
+        payload: dict = {"event": event}
+        if commit_sha:
+            payload["commit_id"] = commit_sha
+        if body:
+            payload["body"] = body
+        if comments:
+            payload["comments"] = comments
+
+        try:
+            result = _request(
+                "POST",
+                f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews",
+                token,
+                payload,
+            )
+        except RuntimeError as exc:
+            # Bij 422 (bv. een inline-locatie niet in de diff) retry zonder
+            # comments — de samenvatting blijft dan als formele review staan.
+            print(f"review met inline comments mislukt: {exc}", file=sys.stderr)
+            # Aparte faalroute: het workflow-token mag in sommige repos geen
+            # APPROVE geven ("GitHub Actions is not permitted to approve pull
+            # requests"). Zonder terugval zou zo'n run GELIJK eindigen zonder
+            # enige review, terwijl de status-thread "no findings" meldt. Dan
+            # liever een COMMENT: de review bestaat, alleen het verdict is zwakker.
+            if event == "APPROVE" and "not permitted to approve" in str(exc):
+                print(
+                    "::warning::APPROVE geweigerd door GitHub (workflow-token mag niet "
+                    "goedkeuren); teruggevallen op COMMENT. Zet in de repo "
+                    "'Allow GitHub Actions to create and approve pull requests' aan "
+                    "om de APPROVE-regel te laten werken.",
+                    file=sys.stderr,
+                )
+                try:
+                    result = _request(
+                        "POST",
+                        f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews",
+                        token,
+                        {"event": "COMMENT", "commit_id": commit_sha or None, "body": body},
+                    )
+                    print(result.get("html_url", "(geen url)"))
+                    print("(APPROVE geweigerd; als COMMENT gepost)", file=sys.stderr)
+                    _cleanup_threads(result)
+                    return 0
+                except RuntimeError as exc_approve:  # noqa: BLE001
+                    print(f"terugval op COMMENT mislukte ook: {exc_approve}", file=sys.stderr)
+                    return 1
+            if comments and body:
+                try:
+                    result = _request(
+                        "POST",
+                        f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews",
+                        token,
+                        {"event": event, "commit_id": commit_sha or None, "body": body},
+                    )
+                    print(result.get("html_url", "(geen url)"))
+                    print("(inline comments overgeslagen: locaties niet in diff)", file=sys.stderr)
+                    _cleanup_threads(result)
+                    return 0
+                except RuntimeError as exc2:  # noqa: BLE001
+                    print(f"review zonder comments mislukt ook: {exc2}", file=sys.stderr)
+            return 1
+
+        print(result.get("html_url", "(geen url in response)"))
+        _cleanup_threads(result)
+        return 0
+    finally:
+        if lock_id is not None:
+            try:
+                release_review_lock(repo, token, lock_id)
+                print(f"(review-lock {lock_id} released)", file=sys.stderr)
+            except Exception as exc:  # noqa: BLE001 - the review already exists
+                print(f"::warning::review-lock {lock_id} not removed ({exc}); "
+                      f"a later run on this head reaps it",
+                      file=sys.stderr)
 
 
 if __name__ == "__main__":
