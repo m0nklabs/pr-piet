@@ -14,7 +14,7 @@ document is about, one level down.
 | step | anchor in `submit_review.py` | line at `040ced8c` |
 |---|---|---|
 | dedupe check (`find_reviews_for_head` + `same_model` + `age <= --dedupe-window-minutes`) | in `main()`: `if commit_sha and review_data is not None and args.dedupe_window_minutes > 0:` | 1641 |
-| `POST /pulls/{n}/reviews` | in `main()`: `_request("POST", f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews", ...)` | 1778 |
+| `POST /pulls/{n}/reviews` | in `main()`: the first `_request(` whose next line is `"POST"` and whose URL is `f"{API}/repos/{repo}/pulls/{args.pr_number}/reviews"` — the same shape recurs twice below it, in the APPROVE-to-COMMENT fallback and in the retry without inline comments, so the line number is what disambiguates | 1776-1781 (URL on 1778) |
 
 Between them the script renders the body, loads the finding state, fetches
 `get_added_lines_per_file` and builds the thread plan. On run
