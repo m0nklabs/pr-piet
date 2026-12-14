@@ -44,6 +44,23 @@ class TestFixFields(unittest.TestCase):
         body = sr.build_inline_comments(_review(improved_code="  "))[0]["body"]
         self.assertNotIn("```suggestion", body)
 
+    def test_an_indented_replacement_keeps_its_indentation(self):
+        """A fix inside a function must not land at column zero.
+
+        GitHub applies a suggestion verbatim, so stripping the first line's
+        indentation silently breaks the code the reviewer offered to fix.
+        """
+        body = sr.build_inline_comments(
+            _review(improved_code="    return value * 2"))[0]["body"]
+        fence = "```suggestion" + chr(10) + "    return value * 2" + chr(10) + "```"
+        self.assertIn(fence, body)
+
+    def test_surrounding_newlines_are_trimmed_but_indentation_is_not(self):
+        nl = chr(10)
+        replacement = nl + nl + "    x = 1" + nl + "    y = 2" + nl + nl
+        body = sr.build_inline_comments(_review(improved_code=replacement))[0]["body"]
+        fence = "```suggestion" + nl + "    x = 1" + nl + "    y = 2" + nl + "```"
+        self.assertIn(fence, body)
 
 if __name__ == "__main__":
     unittest.main()
