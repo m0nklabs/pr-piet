@@ -1150,8 +1150,19 @@ def build_inline_comments(review_data: dict, tier: int = 1) -> list:
             continue
         body = f"**{header}**\n\n{content}" if header != "Issue" else content
         comment = {"path": path, "line": end_line, "side": "RIGHT", "body": body}
-        fix = (issue.get("suggested_fix") or "").strip()
-        if fix:
+        # Onze fork vroeg `suggested_fix`; upstream (en dus de gesynchroniseerde
+        # fork) gebruikt `improved_code` met `existing_code` ernaast. Beide
+        # lezen houdt de Apply-knop werken vóór én ná die sync.
+        #
+        # De inhoud gaat VERBATIM de fence in: alleen leidende en sluitende
+        # regeleindes gaan eraf. Een `.strip()` op de hele string sloopt de
+        # inspringing van de eerste regel, en een vervanging binnen een functie
+        # belandt dan op kolom 0 -- GitHub past de suggestion letterlijk toe, dus
+        # dat breekt de code (bevinding op PR #24). `.strip()` blijft wel de
+        # leegte-test, zodat witruimte-only geen lege fence oplevert.
+        fix_raw = issue.get("suggested_fix") or issue.get("improved_code") or ""
+        if fix_raw.strip():
+            fix = fix_raw.strip("\r\n")
             comment["body"] = f"{body}\n\n```suggestion\n{fix}\n```"
         # Herkomstmarkering als ALLERLAATSTE regel, en de parser ankerT op het
         # einde: anders leest hij een markering die het model citeert in zijn
