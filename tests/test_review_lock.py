@@ -42,11 +42,14 @@ def _iso(minutes_ago: float = 0.0) -> str:
 def _lock_comment(
     comment_id: int, run_id: str, head: str = HEAD, minutes_ago: float = 0.0
 ) -> dict:
-    return {
-        "id": comment_id,
-        "body": submit_review.review_lock_marker(head, run_id),
-        "created_at": _iso(minutes_ago),
-    }
+    stamp = _iso(minutes_ago)
+    marker = submit_review.review_lock_marker(head, run_id)
+    # The marker's own `at` is stamped with "now" by review_lock_marker; rewrite
+    # it so the fixture is consistent with created_at and either source ages it.
+    body = marker.replace(
+        marker.split(" at=", 1)[1], f"{stamp} -->"
+    )
+    return {"id": comment_id, "body": body, "created_at": stamp}
 
 
 def _bot_review(
@@ -617,3 +620,60 @@ class TestMainWiring(LockTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOrphanedLock(unittest.TestCase):
+    """A lock this run created must never survive a failure to claim it.
+
+    The caller only releases a lock it was handed, so anything that fails
+    between the create and the return has to remove the comment itself.
+    """
+
+    def test_a_listing_failure_after_the_create_removes_the_comment(self):
+        github = FakeGithub([], next_id=700)
+        created = {"id": 700}
+        listings = {"n": 0}
+
+        def fetch_comments(repo, pr_number, token):
+            listings["n"] += 1
+            if listings["n"] == 2:            # first list is fine, re-list is not
+                raise RuntimeError("GitHub API 502 op list: bad gateway")
+            return github.fetch_comments(repo, pr_number, token)
+
+        with mock.patch.object(
+            submit_review, "fetch_issue_comments", fetch_comments
+        ), mock.patch.object(
+            submit_review, "_request", github.request
+        ), mock.patch.object(
+            submit_review.time, "sleep", lambda *_: None
+        ):
+            with self.assertRaises(RuntimeError):
+                submit_review.acquire_review_lock(REPO, PR, HEAD, TOKEN, RUN_A)
+
+        self.assertIn(created["id"], github.deleted,
+                      "the lock created before the failed listing must be removed")
+
+    def test_a_stale_lock_with_an_unreadable_owner_does_not_block(self):
+        """The age rule is the only path that retires a lock whose run cannot
+        be read (the review job has no `actions: read`)."""
+        stale = _lock_comment(120, RUN_DEAD,
+                              minutes_ago=submit_review.LOCK_STALE_MINUTES + 5)
+        github = FakeGithub([stale], run_status={RUN_DEAD: "in_progress"})
+
+        def request(method, url, token, payload=None, *a, **kw):
+            if method == "GET" and "/actions/runs/" in url:
+                raise RuntimeError("GitHub API 403 op runs: forbidden")
+            return github.request(method, url, token, payload)
+
+        with mock.patch.object(
+            submit_review, "fetch_issue_comments", github.fetch_comments
+        ), mock.patch.object(
+            submit_review, "_request", request
+        ), mock.patch.object(
+            submit_review.time, "sleep", lambda *_: None
+        ):
+            lock_id = submit_review.acquire_review_lock(REPO, PR, HEAD, TOKEN, RUN_A)
+
+        self.assertIsNotNone(lock_id,
+                             "an unreadable owner past the stale age must not block")
+        self.assertIn(120, github.deleted, "the stale lock is reaped")

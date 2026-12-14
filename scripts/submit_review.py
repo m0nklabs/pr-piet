@@ -877,6 +877,30 @@ def release_review_lock(repo: str, token: str, comment_id: int) -> None:
     _request("DELETE", f"{API}/repos/{repo}/issues/comments/{comment_id}", token)
 
 
+def _lock_stamp(lock: dict) -> str:
+    """The timestamp to age a lock by.
+
+    GitHub's own `created_at` is authoritative; the marker's `at` is this
+    script's own stamp and only a fallback for a comment whose `created_at` the
+    API did not include.
+    """
+    return lock.get("created_at") or lock.get("at") or ""
+
+
+def _discard_lock(repo: str, token: str, comment_id: int) -> None:
+    """Best-effort removal of a lock this run created and does not keep.
+
+    Never raises: the caller is either already failing, or about to retry, and
+    neither may be turned into a different outcome by a failed delete. A lock
+    that survives is reaped by a later run on the same head.
+    """
+    try:
+        release_review_lock(repo, token, comment_id)
+    except Exception as exc:  # noqa: BLE001 - cleanup is never fatal
+        print(f"::warning::review-lock {comment_id} not removed: {exc}",
+              file=sys.stderr)
+
+
 def _reap_dead_locks(repo: str, token: str, dead: list[dict]) -> None:
     """Delete locks whose owner is dead and that are past the margin.
 
@@ -914,7 +938,7 @@ def acquire_review_lock(
         live: list[dict] = []
         dead: list[dict] = []
         for lock in lock_candidates(fetch_issue_comments(repo, pr_number, token), head):
-            age = minutes_since(lock.get("at") or "")
+            age = minutes_since(_lock_stamp(lock))
             if run_is_live(repo, lock["run"], token, age):
                 live.append(lock)
             else:
@@ -947,15 +971,23 @@ def acquire_review_lock(
             print("::warning::review-lock: GitHub returned no comment id",
                   file=sys.stderr)
             return None
-        live_ids = [
-            lock["id"]
-            for lock in lock_candidates(
-                fetch_issue_comments(repo, pr_number, token), head
-            )
-            if run_is_live(
-                repo, lock["run"], token, minutes_since(lock.get("at") or "")
-            )
-        ]
+        # From here on this run owns a comment. Anything that fails before the
+        # id is handed back must remove it: the caller only releases a lock it
+        # was given, so an exception here would orphan the comment and, with no
+        # `actions: read` to prove the owner dead, block this head until the
+        # stale-age rule retires it.
+        try:
+            live_ids = [
+                lock["id"]
+                for lock in lock_candidates(
+                    fetch_issue_comments(repo, pr_number, token), head
+                )
+                if run_is_live(repo, lock["run"], token,
+                               minutes_since(_lock_stamp(lock)))
+            ]
+        except Exception:
+            _discard_lock(repo, token, my_id)
+            raise
         if live_ids and min(live_ids) == my_id:
             print(
                 f"(review-lock: comment {my_id} on head {head[:8]} is this run's)",
@@ -967,11 +999,7 @@ def acquire_review_lock(
             f"{min(live_ids) if live_ids else '?'} and is removed)",
             file=sys.stderr,
         )
-        try:
-            release_review_lock(repo, token, my_id)
-        except Exception as exc:  # noqa: BLE001 - the next attempt decides
-            print(f"::warning::review-lock {my_id} not removed: {exc}",
-                  file=sys.stderr)
+        _discard_lock(repo, token, my_id)
     print(
         f"::warning::review-lock for head {head[:8]} not acquired after "
         f"{LOCK_ATTEMPTS} attempts; the review continues without a lock",
