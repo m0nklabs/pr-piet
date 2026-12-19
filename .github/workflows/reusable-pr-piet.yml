@@ -46,7 +46,7 @@ on:
         type: string
         default: "http://172.17.0.1:11434/v1"
       model_tier1:
-        description: "Tier-1 model (via gateway). Sinds 2026-12-19 (avond) openai/deepseek/deepseek-v4.1-flash-1214 met reasoning_effort=max (operator-besluit). Op 2026-12-19 eerder openai/z-ai/glm-5.3-flash als tijdelijk terugval, omdat de Copilot-maandquota op 2026-12-18 opnieuw uitgeput raakte (HTTP 402 quota_exceeded, reset 2027-01-01); van 2026-12-01 t/m 2026-12-18 stond hier github-copilot/openai/gpt-6.1-sol. Een faal wordt altijd een rode run (harde regel 2)."
+        description: "Tier-1 model (via gateway). Sinds 2026-12-19 (avond) openai/deepseek/deepseek-v4.1-flash-1214 (reasoning_effort=max; per model sinds 2026-12-19: 1214 = max, gpt-6.1-sol = medium). Op 2026-12-19 eerder openai/z-ai/glm-5.3-flash als tijdelijk terugval, omdat de Copilot-maandquota op 2026-12-18 opnieuw uitgeput raakte (HTTP 402 quota_exceeded, reset 2027-01-01); van 2026-12-01 t/m 2026-12-18 stond hier github-copilot/openai/gpt-6.1-sol. Een faal wordt altijd een rode run (harde regel 2)."
         required: false
         type: string
         default: "openai/deepseek/deepseek-v4.1-flash-1214"
@@ -470,8 +470,11 @@ jobs:
           # (replay bewezen). litellm kent dit model niet, dus de fork
           # moet hem hier expliciet als reasoning-model zien.
           config.additional_reasoning_effort_models: "deepseek/deepseek-v4.1-flash-1214,deepseek/deepseek-v4.1-flash-1017"
-          # Operator 2026-12-19: de default reviewer draait op max effort.
-          config.reasoning_effort: "max"
+          # Effort is per model (operator 2026-12-19): deepseek-v4.1-flash-1214
+          # -> max, gpt-6.1-sol -> medium, overige -> medium (pr-agent default).
+          # De parser leidt hem af van het gekozen model, dus ook een
+          # /review=<model>-override krijgt de bijpassende effort.
+          config.reasoning_effort: ${{ steps.model.outputs.reasoning_effort }}
           config.fallback_models: "[]"
           config.custom_model_max_tokens: "1048576"
           # Harde output-begrenzing (fork-knop, ONLY tier-1): pr-agent stuurt
@@ -887,6 +890,8 @@ jobs:
           # DeepSeek-sampling-aanbeveling: temperature 1.0, top_p 1.0 —
           # pr-agent stuurt geen top_p, dus de provider-default geldt).
           config.temperature: ${{ steps.model.outputs.temperature }}
+          # Effort per model — zelfde parser-output als tier 1.
+          config.reasoning_effort: ${{ steps.model.outputs.reasoning_effort }}
           # Expliciete provider + geforceerde streaming: OpenRouter knipt
           # non-streaming calls op ~600 s (leeg content, finish_reason length).
           # De fork-force_streaming-gate vereist custom_llm_provider ==

@@ -1023,3 +1023,18 @@
 - Tests: `test_deepseek_1214_default_uses_recommended_temperature_one`,
   `test_deepseek_1214_override_uses_recommended_temperature_one`,
   `test_deepseek_1017_override_keeps_the_low_temperature` (+ catalog entry).
+
+### Addendum 2026-12-19 — reasoning_effort per model
+
+- Operator: "kan dat niet per model ingesteld worden dan? sol moet altijd op
+  medium draaien, 1214 altijd op max". Voorheen stond `config.reasoning_effort`
+  als workflow-globale waarde (`max` sinds #29) in de tier-1 env; daarmee zou
+  een terugwissel naar gpt-6.1-sol op max draaien in plaats van medium.
+- `scripts/parse_review_command.py`: `reasoning_effort_for()` +
+  `REASONING_EFFORT_BY_MODEL_SUFFIX` — `deepseek-v4.1-flash-1214` → `max`,
+  `gpt-6.1-sol` → `medium`, overige → `medium`. De parser emit
+  `reasoning_effort` naast `temperature`, voor default én override.
+- Workflow: `config.reasoning_effort: ${{ steps.model.outputs.reasoning_effort }}`
+  in beide tiers (tier 2 had de knop nog niet); de hardcoded `"max"` is weg.
+- Tests: 1214 default/override → max; gpt-6.1-sol default/override → medium;
+  overig → medium.

@@ -216,6 +216,29 @@ def temperature_for(model_id: str) -> str:
     return "0.2"
 
 
+REASONING_EFFORT_BY_MODEL_SUFFIX = {
+    "deepseek-v4.1-flash-1214": "max",
+    "gpt-6.1-sol": "medium",
+}
+
+
+def reasoning_effort_for(model_id: str) -> str:
+    """Reasoning effort per model (operator decision 2026-12-19).
+
+    The effort is a property of the model, not of the tier: gpt-6.1-sol always
+    runs at medium (pr-agent's default, which the previous tier-1 default ran
+    on), deepseek-v4.1-flash-1214 always at max (operator decision when it
+    became the tier-1 default). Any other model keeps pr-agent's medium
+    default. The workflow reads this output from the same model step that
+    resolves the model, so a /review=<model> override picks the matching
+    effort too.
+    """
+    for suffix, effort in REASONING_EFFORT_BY_MODEL_SUFFIX.items():
+        if model_id.endswith(suffix):
+            return effort
+    return "medium"
+
+
 def route_rank(model_id: str) -> tuple[int, str]:
     for index, prefix in enumerate(ROUTE_PRIORITY):
         if model_id.startswith(prefix):
@@ -310,6 +333,7 @@ def main() -> int:
         "model_label": default_label,
         "override": "false",
         "temperature": temperature_for(default_label),
+        "reasoning_effort": reasoning_effort_for(default_label),
     }
 
     found = first_command(args.comment_body)
@@ -386,6 +410,7 @@ def main() -> int:
     base["model_label"] = canonical
     base["override"] = "true"
     base["temperature"] = temperature_for(canonical)
+    base["reasoning_effort"] = reasoning_effort_for(canonical)
     emit(base)
     return 0
 
