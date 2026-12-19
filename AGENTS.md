@@ -28,7 +28,8 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
    - **Tier-1 default = `openai/deepseek/deepseek-v4.1-flash-1214`** met
      `reasoning_effort=max` (operator-besluit 2026-12-19: "deepseek 1214 als
      default reviewer, op max effort"). Open-weights, via de gateway; de parser
-     zet `temperature=0.2` op de route. **Historie:** van 2026-12-01 t/m
+     zet `temperature=1` op de route (officiële DeepSeek-sampling-aanbeveling:
+     temperature 1.0, top_p 1.0). **Historie:** van 2026-12-01 t/m
      2026-12-18 stond hier `openai/github-copilot/openai/gpt-6.1-sol`
      (closed-weights, factureert op de Copilot-abonnement-quota, `temperature=1`
      via de bridge); op 2026-12-19 viel tier-1 eerst kort terug op

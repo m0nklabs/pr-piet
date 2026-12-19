@@ -3,7 +3,7 @@
 Automatische PR-review voor m0nklabs-repos: [The-PR-Agent/pr-agent](https://github.com/The-PR-Agent/pr-agent)
 met **tree-sitter + Aider-stijl repo-context** (callers/callees, PageRank),
 gerund op de org **self-hosted runners** en via de **guardian-llmprovider-gateway**.
-The configured default is `deepseek/deepseek-v4.1-flash-1214` via the gateway at `reasoning_effort=max`; model overrides follow the
+The configured default is `deepseek/deepseek-v4.1-flash-1214` via the gateway at `reasoning_effort=max` and `temperature=1.0` (DeepSeek's official sampling recommendation; `top_p` is not sent, so the provider default 1.0 applies); model overrides follow the
 [actor-specific policy](AGENTS.md#harde-regels-nooit-overtreden). No fallback: errors fail the workflow.
 
 ```
