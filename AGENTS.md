@@ -25,28 +25,27 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
    dsh-richtlijn over achtergrond-jobs: nooit busy-pollen in de hoofdlus.)
 1. **Modelbeleid — de poort hangt af van WIE het vraagt** (operator-besluit
    2026-10-26: "alles wat guardian serveert is allowed voor @m0nk111").
-   - **Tier-1 default = `openai/z-ai/glm-5.3-flash`** (teruggevallen op
-     2026-12-19: de Copilot-maandquota is op 2026-12-18 uitgeput geraakt — elke
-     review `HTTP 402 quota_exceeded`, reset 2027-01-01). Van 2026-12-01 t/m
+   - **Tier-1 default = `openai/deepseek/deepseek-v4.1-flash-1214`** met
+     `reasoning_effort=max` (operator-besluit 2026-12-19: "deepseek 1214 als
+     default reviewer, op max effort"). Open-weights, via de gateway; de parser
+     zet `temperature=1` op de route (officiële DeepSeek-sampling-aanbeveling:
+     temperature 1.0, top_p 1.0). **Historie:** van 2026-12-01 t/m
      2026-12-18 stond hier `openai/github-copilot/openai/gpt-6.1-sol`
-     (closed-weights, factureert op de Copilot-abonnement-quota,
-     `temperature=1` — de bridge weigert bij actieve reasoning alles anders;
-     bewezen vóór die terugkeer: pr-piet-test run 46542226051, `override=true`,
-     `temperature=1`, `finish_reason: stop`, met `copilot_usage`-telemetrie in
-     de respons — dus echt via de bridge gefactureerd en niet via een
-     per-token-route). **Historie:** van 2026-11-24 tot 2026-12-01 stond
-     tier-1 ook al op `openai/z-ai/glm-5.3-flash` (zelfde oorzaak; die periode
-     is end-to-end bewezen op oelala #271 en factorio-ai-companion #15).
-     **Terug naar gpt-6.1-sol** (als de quota na de reset van 2027-01-01 weer
-     op is): `model_tier1` → `openai/github-copilot/openai/gpt-6.1-sol`,
-     `model_tier1_label` → `gpt-6.1-sol`; `override=true` en `temperature=1`
-     volgen automatisch uit de route. Let bij flash op de faalmodus die ooit
-     de reden voor closed-weights was: `finish_reason: length` met lege content
-     op reuzen-PR's. Tier-2 blijft `openai/z-ai/glm-5.3` (open-weights). De
-     default staat in de reusable workflow (`model_tier1` + cosmetische
-     `model_tier1_label`); geen enkele caller overschrijft hem, dus één
-     wijziging werkt org-breed — inclusief de automatische reviews in alle 49
-     repos.
+     (closed-weights, factureert op de Copilot-abonnement-quota, `temperature=1`
+     via de bridge); op 2026-12-19 viel tier-1 eerst kort terug op
+     `openai/z-ai/glm-5.3-flash` omdat de Copilot-maandquota op 2026-12-18
+     opnieuw uitgeput raakte (elke review `HTTP 402 quota_exceeded`, reset
+     2027-01-01); van 2026-11-24 t/m 2026-12-01 stond tier-1 ook al op
+     `glm-5.3-flash` (zelfde oorzaak). **Terug naar gpt-6.1-sol** (als de quota
+     na de reset van 2027-01-01 weer op is): `model_tier1` →
+     `openai/github-copilot/openai/gpt-6.1-sol`, `model_tier1_label` →
+     `gpt-6.1-sol`; `override=true` en `temperature=1` volgen automatisch uit de
+     route. Let bij deepseek/flash op de faalmodus die ooit de reden voor
+     closed-weights was: `finish_reason: length` met lege content op reuzen-PR's.
+     Tier-2 blijft `openai/z-ai/glm-5.3` (open-weights). De default staat in de
+     reusable workflow (`model_tier1` + cosmetische `model_tier1_label`); geen
+     enkele caller overschrijft hem, dus één wijziging werkt org-breed —
+     inclusief de automatische reviews in alle 49 repos.
    - **Override-poort voor andere actoren: alleen open-weights**, via
      `config/models.allowed.yaml` (de allowlist gate't overschrijvingen, niet
      de default).
@@ -60,8 +59,11 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
      log én in de review-body, dus de billing-pad is altijd zichtbaar.
    - **Temperatuur beweegt mee met de route**: de github-copilot-bridge
      weigert alles behalve `temperature=1` zolang reasoning actief is
-     (gemeten 2026-10-26 op gpt-6.1-sol), dus de parser emit
-     `temperature=1` voor die route en `0.2` elders.
+     (gemeten 2026-10-26 op gpt-6.1-sol); `deepseek-v4.1-flash-1214` krijgt
+     `temperature=1` volgens de officiële DeepSeek-sampling-aanbeveling
+     (temperature 1.0, top_p 1.0 — pr-agent stuurt geen top_p, dus de
+     provider-default 1.0 geldt). De parser emit `temperature=1` voor die
+     twee gevallen en `0.2` elders.
 2. **GEEN fallback_models.** Een model- of gateway-fout moet een rode
    workflow zijn, geen stille degradatie. `fallback_models = []` blijft leeg.
 3. **No secret values in this repository.** `GUARDIAN_API_KEY` is the existing
@@ -131,7 +133,7 @@ doel-repo/.github/workflows/pr-piet.yml (caller: triggers + secrets)
        │                    The-PR-Agent/pr-agent; patch: conditional
        │                    suggested_fix veld, zie PR-PIET-PATCH.md daar)
        │                    met artifact_path=.pr_piet/context.md,
-       │                    model=<inputs.model_tier1> (default openai/z-ai/glm-5.3-flash),
+       │                    model=<inputs.model_tier1> (default openai/deepseek/deepseek-v4.1-flash-1214, reasoning_effort=max),
        │                    (zie harde regel 1)
        │                    fallback_models=[], OPENAI.API_BASE=gateway
        │                    → detect_review_clean.py (tier1_clean output)

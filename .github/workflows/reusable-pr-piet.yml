@@ -46,10 +46,10 @@ on:
         type: string
         default: "http://172.17.0.1:11434/v1"
       model_tier1:
-        description: "Tier-1 model (via gateway). Sinds 2026-12-19 openai/z-ai/glm-5.3-flash: de Copilot-maandquota is op 2026-12-18 opnieuw uitgeput geraakt (HTTP 402 quota_exceeded, reset 2027-01-01), dus terug op open-weights tot die reset. Van 2026-12-01 t/m 2026-12-18 stond hier github-copilot/openai/gpt-6.1-sol (closed-weights, factureert op de Copilot-abonnement-quota, temperature=1 via de bridge); daarvoor 2026-11-24 t/m 2026-11-30 ook al glm-5.3-flash. Is de quota na 2027-01-01 weer op, zet dan model_tier1 terug op openai/github-copilot/openai/gpt-6.1-sol en dit label op gpt-6.1-sol. Een faal wordt altijd een rode run (harde regel 2)."
+        description: "Tier-1 model (via gateway). Sinds 2026-12-19 (avond) openai/deepseek/deepseek-v4.1-flash-1214 met reasoning_effort=max (operator-besluit). Op 2026-12-19 eerder openai/z-ai/glm-5.3-flash als tijdelijk terugval, omdat de Copilot-maandquota op 2026-12-18 opnieuw uitgeput raakte (HTTP 402 quota_exceeded, reset 2027-01-01); van 2026-12-01 t/m 2026-12-18 stond hier github-copilot/openai/gpt-6.1-sol. Een faal wordt altijd een rode run (harde regel 2)."
         required: false
         type: string
-        default: "openai/z-ai/glm-5.3-flash"
+        default: "openai/deepseek/deepseek-v4.1-flash-1214"
       model_tier2:
         description: "Tier-2 second-opinion model — draait NIET automatisch (enable_tier2 default false); handmatig via een /review2-comment."
         required: false
@@ -59,7 +59,7 @@ on:
         description: "Alleen voor de weergave in de check-naam, zonder de openai/-routingprefix (bv. gpt-6.1-sol). Puur cosmetisch: het echte model komt uit model_tier1."
         required: false
         type: string
-        default: "glm-5.3-flash"
+        default: "deepseek-v4.1-flash-1214"
       enable_tier2:
         description: "Tier 2 (second opinion) AUTOMATISCH aan/uit — default false; /review2 werkt altijd, ongeacht deze vlag."
         required: false
@@ -447,7 +447,10 @@ jobs:
           # Modellen: open-weights, GEEN fallback.
           config.model: ${{ steps.model.outputs.model }}
           # Route-afhankelijk: de github-copilot-bridge weigert alles
-          # behalve temperature=1 zolang reasoning actief is.
+          # behalve temperature=1 zolang reasoning actief is; de
+          # deepseek-v4.1-flash-1214-route krijgt temperature=1 (officiële
+          # DeepSeek-sampling-aanbeveling: temperature 1.0, top_p 1.0 —
+          # pr-agent stuurt geen top_p, dus de provider-default geldt).
           config.temperature: ${{ steps.model.outputs.temperature }}
           # Expliciete provider + geforceerde streaming: OpenRouter knipt
           # non-streaming calls op ~600 s (leeg content, finish_reason length).
@@ -458,7 +461,7 @@ jobs:
           # Stream deze modellen (fork: config.additional_streaming_models):
           # hun reasoning op grote PR's overleeft OpenRouter's ~600 s
           # non-streaming-muur niet (empty content, finish_reason length).
-          config.additional_streaming_models: "deepseek/deepseek-v4.1-flash-1017,z-ai/glm-5.3,z-ai/glm-5.3-flash"
+          config.additional_streaming_models: "deepseek/deepseek-v4.1-flash-1214,deepseek/deepseek-v4.1-flash-1017,z-ai/glm-5.3,z-ai/glm-5.3-flash"
           # deepseek-v4.1 redeneert op grote PR's onbegrensd (roll van 131k
           # reasoning-tokens gemeten, caretaker #16) en eindigt op
           # finish_reason length met lege content. Een reasoning-EFFORT is
@@ -466,7 +469,9 @@ jobs:
           # medium bindt de reasoning op ~28k tokens en daarna komt content
           # (replay bewezen). litellm kent dit model niet, dus de fork
           # moet hem hier expliciet als reasoning-model zien.
-          config.additional_reasoning_effort_models: "deepseek/deepseek-v4.1-flash-1017"
+          config.additional_reasoning_effort_models: "deepseek/deepseek-v4.1-flash-1214,deepseek/deepseek-v4.1-flash-1017"
+          # Operator 2026-12-19: de default reviewer draait op max effort.
+          config.reasoning_effort: "max"
           config.fallback_models: "[]"
           config.custom_model_max_tokens: "1048576"
           # Harde output-begrenzing (fork-knop, ONLY tier-1): pr-agent stuurt
@@ -877,7 +882,10 @@ jobs:
           PR_AGENT_EXTRA_CONFIG_URL: /github/workspace/.pr_piet/.pr_agent.toml
           config.model: ${{ steps.model.outputs.model }}
           # Route-afhankelijk: de github-copilot-bridge weigert alles
-          # behalve temperature=1 zolang reasoning actief is.
+          # behalve temperature=1 zolang reasoning actief is; de
+          # deepseek-v4.1-flash-1214-route krijgt temperature=1 (officiële
+          # DeepSeek-sampling-aanbeveling: temperature 1.0, top_p 1.0 —
+          # pr-agent stuurt geen top_p, dus de provider-default geldt).
           config.temperature: ${{ steps.model.outputs.temperature }}
           # Expliciete provider + geforceerde streaming: OpenRouter knipt
           # non-streaming calls op ~600 s (leeg content, finish_reason length).
@@ -888,7 +896,7 @@ jobs:
           # Stream deze modellen (fork: config.additional_streaming_models):
           # hun reasoning op grote PR's overleeft OpenRouter's ~600 s
           # non-streaming-muur niet (empty content, finish_reason length).
-          config.additional_streaming_models: "deepseek/deepseek-v4.1-flash-1017,z-ai/glm-5.3,z-ai/glm-5.3-flash"
+          config.additional_streaming_models: "deepseek/deepseek-v4.1-flash-1214,deepseek/deepseek-v4.1-flash-1017,z-ai/glm-5.3,z-ai/glm-5.3-flash"
           # deepseek-v4.1 redeneert op grote PR's onbegrensd (roll van 131k
           # reasoning-tokens gemeten, caretaker #16) en eindigt op
           # finish_reason length met lege content. Een reasoning-EFFORT is
@@ -896,7 +904,7 @@ jobs:
           # medium bindt de reasoning op ~28k tokens en daarna komt content
           # (replay bewezen). litellm kent dit model niet, dus de fork
           # moet hem hier expliciet als reasoning-model zien.
-          config.additional_reasoning_effort_models: "deepseek/deepseek-v4.1-flash-1017"
+          config.additional_reasoning_effort_models: "deepseek/deepseek-v4.1-flash-1214,deepseek/deepseek-v4.1-flash-1017"
           config.fallback_models: "[]"
           config.custom_model_max_tokens: "1048576"  # glm-5.3 context per OpenRouter metadata (1M); 131072 was a mix-up with the August route output cap
           # Geen reasoning-budget — zelfde besluit als tier-1. Wél dezelfde

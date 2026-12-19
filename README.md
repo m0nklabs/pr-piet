@@ -3,7 +3,7 @@
 Automatische PR-review voor m0nklabs-repos: [The-PR-Agent/pr-agent](https://github.com/The-PR-Agent/pr-agent)
 met **tree-sitter + Aider-stijl repo-context** (callers/callees, PageRank),
 gerund op de org **self-hosted runners** en via de **guardian-llmprovider-gateway**.
-The configured default is `z-ai/glm-5.3-flash` via the gateway (the Copilot subscription quota is exhausted until 2027-01-01); model overrides follow the
+The configured default is `deepseek/deepseek-v4.1-flash-1214` via the gateway at `reasoning_effort=max` and `temperature=1.0` (DeepSeek's official sampling recommendation; `top_p` is not sent, so the provider default 1.0 applies); model overrides follow the
 [actor-specific policy](AGENTS.md#harde-regels-nooit-overtreden). No fallback: errors fail the workflow.
 
 ```
@@ -12,7 +12,7 @@ The configured default is `z-ai/glm-5.3-flash` via the gateway (the Copilot subs
 │    └─ uses: m0nklabs/pr-piet/.github/workflows/reusable-pr-piet.yml@main
 │         ├─ job map          : repo_mapper.py → .pr_piet/context.md    │
 │         │                    (géén secrets; tree-sitter + PageRank)    │
-│         ├─ job review_tier1 : glm-5.3-flash (open-weights) + context   │
+│         ├─ job review_tier1 : deepseek-v4.1-flash-1214 + context    │
 │         │                    (artifact_path-injectie), geen fallback  │
 │         └─ job review_tier2 : OPTIONEEL: z-ai/glm-5.2 second opinion  │
 │                                alleen als tier 1 "geen problemen"     │
@@ -26,7 +26,7 @@ The configured default is `z-ai/glm-5.3-flash` via the gateway (the Copilot subs
 | Runtime | `m0nklabs/pr-agent@main` (onze fork van The-PR-Agent/pr-agent; patch: conditional `suggested_fix` veld, zie `PR-PIET-PATCH.md` in de fork) | Upstream-compatible + single-call review+suggesties in 1 modelcall; `artifact_path`-input injecteert repo-context natively in de prompts |
 | Context | `scripts/repo_mapper.py` (tree-sitter + PageRank) | Aider-stijl: gewijzigde symbolen + callers/callees, gecomprimeerd naar ~4k tokens |
 | Security | map-job **zonder secrets**, review-jobs met secrets | PR-code is untrusted; secrets alleen waar pr-agent ze nodig heeft |
-| Models | `z-ai/glm-5.3-flash` (tier 1, sinds 2026-12-19), `z-ai/glm-5.3` (tier 2) | Tier 1 = open-weights; de Copilot-quota is op sinds 2026-12-18 (was gpt-6.1-sol), tier 2 = open-weights |
+| Models | `deepseek-v4.1-flash-1214` (tier 1, sinds 2026-12-19, `reasoning_effort=max`), `z-ai/glm-5.3` (tier 2) | Tier 1 = open-weights via de gateway; was eerder glm-5.3-flash (quota-terugval) en gpt-6.1-sol via de Copilot-bridge; tier 2 = open-weights |
 | Fail-safes | geen `fallback_models`; truncate naar diff-only bij overflow | Model-fouten worden zichtbaar, context-overflow degradeert netjes |
 | Publicatie | Formele GitHub review via REST API (Copilot-look) | `submit_review.py` zet de pr-agent JSON-output om naar `POST /pulls/{n}/reviews` met `event` (CHANGES_REQUESTED/COMMENT) + inline comment-threads; de "PR Reviewer Guide"-markdown wordt de review-body |
 
@@ -73,7 +73,7 @@ faalt de workflow bij de eerste PR.
 | `pr_number` | — (verplicht) | PR-nummer (event payload) |
 | `base_branch` | repo default | Basis-branch voor de diff |
 | `enable_tier2` | `true` | Tier-2 second opinion aan/uit |
-| `model_tier1` | `openai/z-ai/glm-5.3-flash` | Tier-1 model via de gateway; sinds 2026-12-19 op flash omdat de Copilot-quota op is (reset 2027-01-01). Was gpt-6.1-sol via de Copilot-bridge (operator-besluit 2026-10-27; daarvoor `deepseek-v4.1-flash-1017`) |
+| `model_tier1` | `openai/deepseek/deepseek-v4.1-flash-1214` | Tier-1 model via de gateway, `reasoning_effort=max` (operator-besluit 2026-12-19); daarvoor `openai/z-ai/glm-5.3-flash` (quota-terugval) en `gpt-6.1-sol` via de Copilot-bridge |
 | `model_tier2` | `openai/z-ai/glm-5.2` | Tier-2 model via gateway |
 | `gateway_base_url` | `http://172.17.0.1:11434/v1` | OpenAI-compatibele gateway URL (bereikbaar vanuit docker-container via host-bridge) |
 | `auto_describe` / `auto_improve` | `true` / `true` | Auto-tools bij PR-opened |
