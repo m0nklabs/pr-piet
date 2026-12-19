@@ -299,6 +299,42 @@ def test_copilot_default_with_openai_prefix_gets_temperature_one():
     assert out["temperature"] == "1"
 
 
+def test_deepseek_1214_default_gets_max_reasoning_effort():
+    rc, out, _ = run("/review", default="openai/deepseek/deepseek-v4.1-flash-1214")
+    assert rc == 0
+    assert out["reasoning_effort"] == "max"
+
+
+def test_gpt_6_1_sol_default_gets_medium_reasoning_effort():
+    rc, out, _ = run("/review", default="openai/github-copilot/openai/gpt-6.1-sol")
+    assert rc == 0
+    assert out["reasoning_effort"] == "medium"
+
+
+def test_gpt_6_1_sol_override_gets_medium_reasoning_effort():
+    server, url = catalog_server()
+    try:
+        _, out, _ = run_gated("/review=github-copilot/openai/gpt-6.1-sol", "m0nk111", url)
+    finally:
+        server.shutdown()
+    assert out["reasoning_effort"] == "medium"
+
+
+def test_other_models_keep_medium_reasoning_effort():
+    rc, out, _ = run("/review")
+    assert rc == 0
+    assert out["reasoning_effort"] == "medium"
+
+
+def test_deepseek_1214_override_gets_max_reasoning_effort():
+    server, url = catalog_server()
+    try:
+        _, out, _ = run_gated("/review=deepseek/deepseek-v4.1-flash-1214", "m0nk111", url)
+    finally:
+        server.shutdown()
+    assert out["reasoning_effort"] == "max"
+
+
 def test_other_routes_keep_the_low_temperature():
     server, url = catalog_server()
     try:

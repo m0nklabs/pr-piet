@@ -26,8 +26,15 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
 1. **Modelbeleid — de poort hangt af van WIE het vraagt** (operator-besluit
    2026-10-26: "alles wat guardian serveert is allowed voor @m0nk111").
    - **Tier-1 default = `openai/deepseek/deepseek-v4.1-flash-1214`** met
-     `reasoning_effort=max` (operator-besluit 2026-12-19: "deepseek 1214 als
-     default reviewer, op max effort"). Open-weights, via de gateway; de parser
+     **effort per model** (operator-besluit 2026-12-19: "deepseek 1214 als
+     default reviewer, op max effort"; later: "sol moet altijd op medium
+     draaien, 1214 altijd op max"): `parse_review_command.py` emit
+     `reasoning_effort` model-afhankelijk — `max` voor
+     `deepseek-v4.1-flash-1214`, `medium` voor `gpt-6.1-sol` en `medium`
+     voor de rest; de workflow zet
+     `config.reasoning_effort: ${{ steps.model.outputs.reasoning_effort }}`
+     in beide tiers, dus ook een `/review=<model>`-override krijgt de
+     bijpassende effort. Open-weights, via de gateway; de parser
      zet `temperature=1` op de route (officiële DeepSeek-sampling-aanbeveling:
      temperature 1.0, top_p 1.0). **Historie:** van 2026-12-01 t/m
      2026-12-18 stond hier `openai/github-copilot/openai/gpt-6.1-sol`
@@ -64,6 +71,11 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
      (temperature 1.0, top_p 1.0 — pr-agent stuurt geen top_p, dus de
      provider-default 1.0 geldt). De parser emit `temperature=1` voor die
      twee gevallen en `0.2` elders.
+   - **Reasoning-effort is per model**, niet per tier (operator-besluit
+     2026-12-19): `deepseek-v4.1-flash-1214` = `max`, `gpt-6.1-sol` =
+     `medium` (pr-agent's default waar de vroegere tier-1-default op liep),
+     overige modellen = `medium`. De parser emit het model-afhankelijk, zodat
+     terugwisselen naar gpt-6.1-sol automatisch medium geeft.
 2. **GEEN fallback_models.** Een model- of gateway-fout moet een rode
    workflow zijn, geen stille degradatie. `fallback_models = []` blijft leeg.
 3. **No secret values in this repository.** `GUARDIAN_API_KEY` is the existing
@@ -133,7 +145,7 @@ doel-repo/.github/workflows/pr-piet.yml (caller: triggers + secrets)
        │                    The-PR-Agent/pr-agent; patch: conditional
        │                    suggested_fix veld, zie PR-PIET-PATCH.md daar)
        │                    met artifact_path=.pr_piet/context.md,
-       │                    model=<inputs.model_tier1> (default openai/deepseek/deepseek-v4.1-flash-1214, reasoning_effort=max),
+       │                    model=<inputs.model_tier1> (default openai/deepseek/deepseek-v4.1-flash-1214; effort per model: 1214=max, gpt-6.1-sol=medium),
        │                    (zie harde regel 1)
        │                    fallback_models=[], OPENAI.API_BASE=gateway
        │                    → detect_review_clean.py (tier1_clean output)
