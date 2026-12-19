@@ -290,6 +290,15 @@ def test_copilot_route_forces_temperature_one():
     assert out["temperature"] == "1"
 
 
+def test_copilot_default_with_openai_prefix_gets_temperature_one():
+    # The workflow passes inputs.model_tier1 as --default-model; the parser
+    # strips the openai/ prefix before temperature_for(), so the documented
+    # restore spelling openai/github-copilot/openai/gpt-6.1-sol still yields 1.
+    rc, out, _ = run("/review", default="openai/github-copilot/openai/gpt-6.1-sol")
+    assert rc == 0
+    assert out["temperature"] == "1"
+
+
 def test_other_routes_keep_the_low_temperature():
     server, url = catalog_server()
     try:
