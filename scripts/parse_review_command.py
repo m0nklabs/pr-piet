@@ -202,10 +202,18 @@ def temperature_for(model_id: str) -> str:
 
     The github-copilot bridge serves reasoning models that reject any
     temperature other than 1 ("doesn't support temperature=0.2 while reasoning
-    is active", measured 2026-10-26 on gpt-6.1-sol). Every other route is fine
-    with the low temperature the reviewer relies on for consistent verdicts.
+    is active", measured 2026-10-26 on gpt-6.1-sol). DeepSeek's official
+    sampling recommendation for V4.1-Flash-1214 (coding and agentic tasks
+    included) is temperature=1.0 with top_p=1.0; pr-agent sends no top_p, so
+    that provider default applies. The model keeps the recommended sampling
+    instead of the reviewer's low 0.2. Every other route is fine with the low
+    temperature the reviewer relies on for consistent verdicts.
     """
-    return "1" if model_id.startswith("github-copilot/") else "0.2"
+    if model_id.startswith("github-copilot/"):
+        return "1"
+    if model_id.endswith("deepseek-v4.1-flash-1214"):
+        return "1"
+    return "0.2"
 
 
 def route_rank(model_id: str) -> tuple[int, str]:

@@ -58,8 +58,11 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
      log én in de review-body, dus de billing-pad is altijd zichtbaar.
    - **Temperatuur beweegt mee met de route**: de github-copilot-bridge
      weigert alles behalve `temperature=1` zolang reasoning actief is
-     (gemeten 2026-10-26 op gpt-6.1-sol), dus de parser emit
-     `temperature=1` voor die route en `0.2` elders.
+     (gemeten 2026-10-26 op gpt-6.1-sol); `deepseek-v4.1-flash-1214` krijgt
+     `temperature=1` volgens de officiële DeepSeek-sampling-aanbeveling
+     (temperature 1.0, top_p 1.0 — pr-agent stuurt geen top_p, dus de
+     provider-default 1.0 geldt). De parser emit `temperature=1` voor die
+     twee gevallen en `0.2` elders.
 2. **GEEN fallback_models.** Een model- of gateway-fout moet een rode
    workflow zijn, geen stille degradatie. `fallback_models = []` blijft leeg.
 3. **No secret values in this repository.** `GUARDIAN_API_KEY` is the existing

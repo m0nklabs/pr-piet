@@ -447,7 +447,10 @@ jobs:
           # Modellen: open-weights, GEEN fallback.
           config.model: ${{ steps.model.outputs.model }}
           # Route-afhankelijk: de github-copilot-bridge weigert alles
-          # behalve temperature=1 zolang reasoning actief is.
+          # behalve temperature=1 zolang reasoning actief is; de
+          # deepseek-v4.1-flash-1214-route krijgt temperature=1 (officiële
+          # DeepSeek-sampling-aanbeveling: temperature 1.0, top_p 1.0 —
+          # pr-agent stuurt geen top_p, dus de provider-default geldt).
           config.temperature: ${{ steps.model.outputs.temperature }}
           # Expliciete provider + geforceerde streaming: OpenRouter knipt
           # non-streaming calls op ~600 s (leeg content, finish_reason length).
@@ -879,7 +882,10 @@ jobs:
           PR_AGENT_EXTRA_CONFIG_URL: /github/workspace/.pr_piet/.pr_agent.toml
           config.model: ${{ steps.model.outputs.model }}
           # Route-afhankelijk: de github-copilot-bridge weigert alles
-          # behalve temperature=1 zolang reasoning actief is.
+          # behalve temperature=1 zolang reasoning actief is; de
+          # deepseek-v4.1-flash-1214-route krijgt temperature=1 (officiële
+          # DeepSeek-sampling-aanbeveling: temperature 1.0, top_p 1.0 —
+          # pr-agent stuurt geen top_p, dus de provider-default geldt).
           config.temperature: ${{ steps.model.outputs.temperature }}
           # Expliciete provider + geforceerde streaming: OpenRouter knipt
           # non-streaming calls op ~600 s (leeg content, finish_reason length).

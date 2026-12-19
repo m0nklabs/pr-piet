@@ -154,6 +154,7 @@ CATALOG = [
     "github-copilot/openai/gpt-6.1-sol",
     "openai/openai/gpt-6.1-sol",
     "openrouter/deepseek/deepseek-v4.1-flash-1017",
+    "openrouter/deepseek/deepseek-v4.1-flash-1214",
     "openrouter/openai/gpt-6.1-sol",
 ]
 
@@ -301,6 +302,30 @@ def test_other_routes_keep_the_low_temperature():
 def test_default_model_temperature_is_low():
     rc, out, _ = run("/review")
     assert rc == 0
+    assert out["temperature"] == "0.2"
+
+
+def test_deepseek_1214_default_uses_recommended_temperature_one():
+    rc, out, _ = run("/review", default="openai/deepseek/deepseek-v4.1-flash-1214")
+    assert rc == 0
+    assert out["temperature"] == "1"
+
+
+def test_deepseek_1214_override_uses_recommended_temperature_one():
+    server, url = catalog_server()
+    try:
+        _, out, _ = run_gated("/review=deepseek/deepseek-v4.1-flash-1214", "m0nk111", url)
+    finally:
+        server.shutdown()
+    assert out["temperature"] == "1"
+
+
+def test_deepseek_1017_override_keeps_the_low_temperature():
+    server, url = catalog_server()
+    try:
+        _, out, _ = run_gated("/review=deepseek/deepseek-v4.1-flash-1017", "m0nk111", url)
+    finally:
+        server.shutdown()
     assert out["temperature"] == "0.2"
 
 

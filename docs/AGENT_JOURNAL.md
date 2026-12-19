@@ -1010,3 +1010,16 @@
   reasoning-explosie (`finish_reason: length`, lege content, 25+ min) — de reden
   dat gpt-6.1-sol default werd. 1214 met max effort op dezelfde faalmodus volgen
   (plus latency en verdicts).
+
+### Addendum 2026-12-19 — temperature 1.0 (officiële DeepSeek-aanbeveling)
+
+- Operator (2026-12-19): DeepSeek beveelt voor V4.1-Flash-1214 officieel
+  `temperature: 1.0` en `top_p: 1.0` aan, ook voor coding/agentic taken.
+- `scripts/parse_review_command.py: temperature_for()` geeft nu `1` voor
+  model-id's die op `deepseek-v4.1-flash-1214` eindigen (default én override);
+  `0.2` blijft voor de overige routes, `github-copilot/` blijft `1`.
+- pr-agent stuurt geen `top_p` (grep in de fork: 0 treffers) → de
+  provider-default 1.0 geldt; niets in te stellen.
+- Tests: `test_deepseek_1214_default_uses_recommended_temperature_one`,
+  `test_deepseek_1214_override_uses_recommended_temperature_one`,
+  `test_deepseek_1017_override_keeps_the_low_temperature` (+ catalog entry).
