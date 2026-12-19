@@ -973,3 +973,20 @@
   repareren" bleef in stand: de pre-existing 11 CI-failures van de fork
   zijn geraakt maar NIET gefixt — dat is een aparte beslissing voor de
   operator, geen free-riding op deze opdracht.
+
+## 2026-12-19 — Copilot-quota opnieuw op: tier-1 org-breed terug naar glm-5.3-flash
+
+- **Feit (observabel):** de Copilot-bridge gaf sinds 2026-12-18T22:54:09Z HTTP 402
+  "Payment Required" met `quota_exceeded` ("You have exceeded your monthly
+  quota"; retry-after 2027-01-01T00:00:00, reset `2027-01-01`) voor
+  `github-copilot/openai/gpt-6.1-sol`. Quota-snapshot-header: plan
+  `individual_max`, `premium_interactions` entitlement 20.000 + 2.000 overage,
+  `credits_used` 22.496, `quota_remaining` -2.496,5, `percent_remaining` 0.
+- **Verbruik (copilot-api sqlite, beide hosts):** 1.369 requests van 1 t/m
+  18 dec, 48,3M tokens. Zwaarste dagen: 9 dec (351 calls, waarvan 191
+  `gpt-6.1-sol` uit de temperatuur-probe in de gateway-workspace), 8 dec (106),
+  16 dec (105), 18 dec (104). Geen loop; gateway-route-log sinds 5 dec: 1.261
+  pogingen — 1.047 `pr-piet` (83%), 208 `deepseekharness`, 6 overig.
+- **Beslissing (operator, 2026-12-19):** org-breed terugvallen op
+  `openai/z-ai/glm-5.3-flash`: `model_tier1` default en `model_tier1_label`
+  default in `reusable-pr-piet.yml`, conform de charter-procedure.
