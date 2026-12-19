@@ -30,14 +30,14 @@
 # `.pr_piet/context.md`) blijft gewoon — dat is code, geen beleid.
 repo_context_files = []
 
-# Tier 1 (primair): deepseek-v4.1-flash-1017 via de guardian gateway
+# Tier 1 (primair): deepseek-v4.1-flash-1214 via de guardian gateway
 # (operator-besluit 2026-10-25; de workflow-env `config.model` overrschrijft
 # deze regel — hij staat hier alleen zodat een run zonder env dezelfde
 # default gebruikt).
 # Prefix "openai/" dwingt litellm de OpenAI-compatibele route te gebruiken
 # (api_base uit de workflow-env). Deze model-naam staat niet in pr-agent's
 # MAX_TOKENS-tabel, dus custom_model_max_tokens is verplicht.
-model = "openai/deepseek/deepseek-v4.1-flash-1017"
+model = "openai/deepseek/deepseek-v4.1-flash-1214"
 
 # Bewust LEEG: geen fallback. Een gateway/model-fout faalt de workflow.
 fallback_models = []

@@ -990,3 +990,23 @@
 - **Beslissing (operator, 2026-12-19):** org-breed terugvallen op
   `openai/z-ai/glm-5.3-flash`: `model_tier1` default en `model_tier1_label`
   default in `reusable-pr-piet.yml`, conform de charter-procedure.
+
+## 2026-12-19 — Tier-1 default → deepseek-v4.1-flash-1214 op reasoning_effort=max
+
+- **Beslissing (operator, 2026-12-19):** "kunnen we deepseek 1214 gebruiken als
+  default reviewer? en dan monitoren of het goed werkt?" + "wel op max effort
+  zetten". Model live geverifieerd tegen de gateway (`GET /v1/models`, 231 ids):
+  `openrouter/deepseek/deepseek-v4.1-flash-1214`; rooktest met de pr-piet-key op
+  `deepseek/deepseek-v4.1-flash-1214`, `reasoning_effort=max`, `temperature=0.2`
+  → HTTP 200, `finish_reason: stop`.
+- **Gewijzigd:** `model_tier1` default → `openai/deepseek/deepseek-v4.1-flash-1214`
+  en `model_tier1_label` → `deepseek-v4.1-flash-1214`;
+  `deepseek/deepseek-v4.1-flash-1214` in beide lijsten
+  (`additional_streaming_models`, `additional_reasoning_effort_models`);
+  `config.reasoning_effort: "max"` in de tier-1 env; allowlist
+  `deepseek/deepseek-v4.1-flash-1214`; `.pr_agent.toml` model-regel; README,
+  AGENTS.md en deze journal.
+- **Risico om te monitoren:** de 1017-variant faalde in okt op reuzen-PR's met
+  reasoning-explosie (`finish_reason: length`, lege content, 25+ min) — de reden
+  dat gpt-6.1-sol default werd. 1214 met max effort op dezelfde faalmodus volgen
+  (plus latency en verdicts).
