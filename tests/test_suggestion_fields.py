@@ -65,9 +65,6 @@ class TestFixFields(unittest.TestCase):
         fence = "```suggestion" + nl + "    x = 1" + nl + "    y = 2" + nl + "```"
         self.assertIn(fence, body)
 
-if __name__ == "__main__":
-    unittest.main()
-
 class TestKeyIssueLocationMarker(unittest.TestCase):
     """De fork leest een resolved thread alleen terug als dismissed finding
     wanneer de root-comment de upstream-locatiemarker draagt
@@ -94,6 +91,17 @@ class TestKeyIssueLocationMarker(unittest.TestCase):
         self.assertLess(body.index("pr-agent-key-issue-location"), body.index("pr-piet-tier:2"))
 
     def test_marker_is_also_present_with_a_suggestion_fence(self):
+        """The fork fingerprints finding.rendered_body, i.e. the text BEFORE the
+        suggestion fence (pr_reviewer.py: key_issue_fingerprint(comment["relevant_file"],
+        finding.rendered_body)), so the fence must not change the marker value."""
         body = sr.build_inline_comments(_review(improved_code="x = 1"))[0]["body"]
         self.assertRegex(body, self.MARKER)
         self.assertIn("```suggestion", body)
+        self.assertEqual(
+            self.MARKER.search(body).group(1),
+            self.MARKER.search(sr.build_inline_comments(_review())[0]["body"]).group(1),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
