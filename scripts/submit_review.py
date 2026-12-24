@@ -1027,6 +1027,18 @@ def get_added_lines_per_file(repo: str, pr_number: str, token: str) -> dict[str,
             path = f.get("filename", "")
             patch = f.get("patch", "") or ""
             lines_set = added.setdefault(path, set())
+            if not patch:
+                # GitHub omits `patch` (has_patch false) for very large diffs, but
+                # the reviews API still resolves inline comments on their lines:
+                # an added file is all '+' lines 1..additions (probe on
+                # m0nklabs/pr-piet-test#53: lines 100 and 6000 accepted). A huge
+                # modified file without a patch gives no way to separate added
+                # from context lines, so it stays skipped (422 guard).
+                if f.get("status") == "added":
+                    additions = f.get("additions") or 0
+                    if isinstance(additions, int) and additions > 0:
+                        lines_set.update(range(1, additions + 1))
+                continue
             new_line: int | None = None
             for line in patch.splitlines():
                 if line.startswith("@@") and new_line is None:
