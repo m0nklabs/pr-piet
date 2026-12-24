@@ -26,6 +26,9 @@ def _review(**extra):
     return {"review": {"key_issues_to_review": [issue]}}
 
 
+import re
+
+
 class TestFixFields(unittest.TestCase):
     def test_our_forks_field_still_works(self):
         body = sr.build_inline_comments(_review(suggested_fix="x = 1"))[0]["body"]
@@ -64,3 +67,33 @@ class TestFixFields(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestKeyIssueLocationMarker(unittest.TestCase):
+    """De fork leest een resolved thread alleen terug als dismissed finding
+    wanneer de root-comment de upstream-locatiemarker draagt
+    (_load_dismissed_key_issues -> KEY_ISSUE_LOCATION_MARKER_RE)."""
+
+    MARKER = re.compile(r"<!-- pr-agent-key-issue-location: ([0-9a-f]{12}) -->")
+
+    def test_inline_comment_carries_the_location_marker(self):
+        body = sr.build_inline_comments(_review())[0]["body"]
+        self.assertRegex(body, self.MARKER)
+
+    def test_marker_value_matches_the_fork_formula(self):
+        import hashlib
+
+        body = sr.build_inline_comments(_review())[0]["body"]
+        expected = hashlib.sha256(
+            f"{hashlib.sha256('a.py|**[backlog] Iets**\n\ntekst'.encode()).hexdigest()[:12]}|3|4".encode()
+        ).hexdigest()[:12]
+        self.assertEqual(self.MARKER.search(body).group(1), expected)
+
+    def test_tier_marker_stays_the_last_line(self):
+        body = sr.build_inline_comments(_review(), tier=2)[0]["body"]
+        self.assertTrue(body.endswith("<!-- pr-piet-tier:2 -->"), body[-60:])
+        self.assertLess(body.index("pr-agent-key-issue-location"), body.index("pr-piet-tier:2"))
+
+    def test_marker_is_also_present_with_a_suggestion_fence(self):
+        body = sr.build_inline_comments(_review(improved_code="x = 1"))[0]["body"]
+        self.assertRegex(body, self.MARKER)
+        self.assertIn("```suggestion", body)
