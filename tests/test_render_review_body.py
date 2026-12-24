@@ -109,7 +109,26 @@ class TestRenderReviewBody(unittest.TestCase):
             self.assertIn("<sub>Answering a finding:", body)
             self.assertIn("resolve the thread", body)
             self.assertIn("PR conversation is not read", body)
+            self.assertIn("skipped as a duplicate", body)
+            self.assertIn("within 15 minutes", body)
             self.assertTrue(body.endswith("</sub>"), body[-40:])
+
+    def test_answer_hint_quotes_the_configured_dedupe_window(self):
+        """The number comes from --dedupe-window-minutes, not from a literal in the hint."""
+        body = render_review_body(data(BLOCKING), HEAD, dedupe_window_minutes=30)
+        self.assertIn("within 30 minutes", body)
+        self.assertNotIn("within 15 minutes", body)
+
+    def test_answer_hint_drops_the_dedupe_sentence_when_dedupe_is_off(self):
+        body = render_review_body(data(BLOCKING), HEAD, dedupe_window_minutes=0)
+        self.assertIn("<sub>Answering a finding:", body)
+        self.assertNotIn("duplicate", body)
+
+    def test_answer_hint_none_window_matches_the_fallback_route(self):
+        """None is _blocking_review's fallback route: any earlier bot review blocks."""
+        body = render_review_body(data(BLOCKING), HEAD, dedupe_window_minutes=None)
+        self.assertIn("already has a PR-Piet review is skipped as a duplicate", body)
+        self.assertNotIn("minutes", body)
 
     def test_answer_hint_is_absent_without_findings(self):
         body = render_review_body(data(), HEAD)
