@@ -1018,7 +1018,7 @@ def get_added_lines_per_file(repo: str, pr_number: str, token: str) -> dict[str,
     Voor een patchless `added` bestand is dat een `range` (1..additions): een
     range ondersteunt `in` in O(1) zonder elk regelnummer te materialiseren.
     """
-    added: dict[str, set[int]] = {}
+    added: dict[str, set[int] | range] = {}
     page = 1
     while True:
         url = f"{API}/repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}"
