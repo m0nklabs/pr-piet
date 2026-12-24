@@ -1328,19 +1328,29 @@ def identity_for_body(raw_body: str, heading: str = DEFAULT_REVIEW_HEADING) -> s
 # `dismissed` finding (fork: _load_dismissed_key_issues -> render_previous_findings);
 # a PR conversation comment never reaches the reviewer prompt. The hint is wrapped in
 # <sub> so it is small on GitHub; an agent reads the raw body anyway.
-def answer_hint(dedupe_window_minutes: float = 15.0) -> str:
+def answer_hint(dedupe_window_minutes: float | None = 15.0) -> str:
     """The <sub> hint under a review with findings, with the effective dedupe window.
 
-    The duplicate window is the --dedupe-window-minutes value (default 15, 0 =
-    no dedupe); quoting the configured number keeps the hint true if the
-    workflow changes the flag, and drops the sentence when dedupe is off.
+    Mirrors _blocking_review()'s window_minutes semantics:
+    - a positive number is the --dedupe-window-minutes value (argparse: type
+      float, default 15.0): a review of the same model on this head inside that
+      many minutes blocks, and the hint quotes the number;
+    - 0 disables the fresh-JSON dedupe, so the hint has no duplicate sentence;
+    - None is the fallback route (no fresh review JSON), where any earlier bot
+      review of the head blocks whatever its model or age. render_review_body
+      only runs on the fresh-JSON route in main(), so None never reaches it there.
     """
     text = (
         "<sub>Answering a finding: reply in its thread and resolve the thread (a thread "
         "PR-Piet resolves itself does not count) — the next PR-Piet review reads the last "
         "reply as a dismissed finding. A comment in the PR conversation is not read."
     )
-    if dedupe_window_minutes and dedupe_window_minutes > 0:
+    if dedupe_window_minutes is None:
+        text += (
+            " A /review on a head that already has a PR-Piet review is skipped as a "
+            "duplicate — push a commit."
+        )
+    elif dedupe_window_minutes > 0:
         text += (
             f" A /review within {dedupe_window_minutes:g} minutes of the previous PR-Piet "
             "review on the same head and model is skipped as a duplicate — wait out the "
@@ -1354,7 +1364,7 @@ def render_review_body(
     commit_sha: str = "",
     identity: str = PR_REVIEW_IDENTITY_FULL,
     model_label: str = "",
-    dedupe_window_minutes: float = 15.0,
+    dedupe_window_minutes: float | None = 15.0,
 ) -> str:
     """Zakelijke review-body uit de review-JSON (operator-wens 2026-10-03).
 
