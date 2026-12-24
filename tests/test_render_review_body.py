@@ -101,6 +101,20 @@ class TestRenderReviewBody(unittest.TestCase):
         body = render_review_body(data(BLOCKING), "")
         self.assertNotIn("head `", body)
 
+    def test_answer_hint_is_shown_with_findings(self):
+        """Agents learn where an answer is read: the last reply of a resolved thread."""
+        for payload in (data(BLOCKING), data(NONBLOCKING), data(BLOCKING, NONBLOCKING)):
+            body = render_review_body(payload, HEAD)
+            self.assertEqual(body.count("<sub>Answering a finding:"), 1)
+            self.assertIn("<sub>Answering a finding:", body)
+            self.assertIn("resolve the thread", body)
+            self.assertIn("PR conversation is not read", body)
+            self.assertTrue(body.endswith("</sub>"), body[-40:])
+
+    def test_answer_hint_is_absent_without_findings(self):
+        body = render_review_body(data(), HEAD)
+        self.assertNotIn("Answering a finding", body)
+
 
 if __name__ == "__main__":
     unittest.main()

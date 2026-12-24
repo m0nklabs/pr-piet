@@ -13,6 +13,9 @@ venv/
 .pr_piet/context.md
 .pr_piet/*.json
 
+# Local scratch (never committed; tests write .scratch/test_review*.json here)
+.scratch/
+
 # OS / editor
 .DS_Store
 *.swp

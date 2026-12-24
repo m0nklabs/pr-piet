@@ -1306,6 +1306,18 @@ def identity_for_body(raw_body: str, heading: str = DEFAULT_REVIEW_HEADING) -> s
     )
 
 
+# Answer hint under every review that carries findings (operator request 2026-12-24).
+# The next review reads only the last reply of a RESOLVED bot thread as a
+# `dismissed` finding (fork: _load_dismissed_key_issues -> render_previous_findings);
+# a PR conversation comment never reaches the reviewer prompt. The hint is wrapped in
+# <sub> so it is small on GitHub; an agent reads the raw body anyway.
+ANSWER_HINT = (
+    "<sub>Answering a finding: reply in its thread and resolve the thread (a thread "
+    "PR-Piet resolves itself does not count) — the next PR-Piet review reads the last "
+    "reply as a dismissed finding. A comment in the PR conversation is not read.</sub>"
+)
+
+
 def render_review_body(
     review_data: dict | None,
     commit_sha: str = "",
@@ -1383,6 +1395,7 @@ def render_review_body(
                 if text_line.strip():
                     lines.append(f"   {text_line.strip()}")
             lines.append("")
+        lines.append(ANSWER_HINT)
     elif no_reviewable:
         lines += [
             "",
@@ -1394,6 +1407,22 @@ def render_review_body(
         lines += ["", "No blocking issues were found in the changed files."]
 
     return "\n".join(lines).rstrip()
+
+
+def key_issue_location_marker(path: str, body: str, start_line: int, end_line: int) -> str:
+    """Return the upstream `pr-agent-key-issue-location` marker for an inline finding.
+
+    Same formula as the fork's inline_comment_dedup.key_issue_fingerprint() /
+    key_issue_location_fingerprint(). The fork's dismissed-thread reader
+    (_load_dismissed_key_issues -> _iter_review_threads) only accepts a thread
+    whose root comment carries this marker; without it a human-resolved thread
+    with a reply never reaches the next review as a dismissed finding.
+    """
+    body_fp = hashlib.sha256(f"{path}|{body}".encode("utf-8")).hexdigest()[:12]
+    location_fp = hashlib.sha256(
+        f"{body_fp}|{start_line}|{end_line}".encode("utf-8")
+    ).hexdigest()[:12]
+    return f"<!-- pr-agent-key-issue-location: {location_fp} -->"
 
 
 def build_inline_comments(review_data: dict, tier: int = 1) -> list:
@@ -1447,6 +1476,11 @@ def build_inline_comments(review_data: dict, tier: int = 1) -> list:
         # Herkomstmarkering als ALLERLAATSTE regel; de parser ankert op het
         # einde. Anders leest hij een markering die het model citeert in zijn
         # eigen bevinding (bewezen op #18) en sluit hij de verkeerde tier.
+        # Upstream key-issue marker vóór de tier-markering: de fork leest
+        # alleen threads met deze marker terug als dismissed finding.
+        comment["body"] = (
+            f"{comment['body']}\n\n{key_issue_location_marker(path, body, start_line, end_line)}"
+        )
         comment["body"] = f"{comment['body']}\n\n<!-- pr-piet-tier:{tier} -->"
         comments.append(comment)
     return comments

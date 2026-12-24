@@ -1038,3 +1038,52 @@
   in beide tiers (tier 2 had de knop nog niet); de hardcoded `"max"` is weg.
 - Tests: 1214 default/override → max; gpt-6.1-sol default/override → medium;
   overig → medium.
+
+## 2026-12-24 — Antwoord-hint in de review-body: alleen een resolved thread wordt gelezen
+
+- Aanleiding: oelala #325/#291 (Sluitpost/loop). De agent beantwoordde
+  findings met losse issue-comments; de volgende PR-Piet-review herhaalde ze.
+  Oorzaak: de fork leest alleen de laatste reply van een **resolved**
+  bot-thread (`pr_reviewer.py:_load_dismissed_key_issues` →
+  `review_finding_state.py:render_previous_findings`; prompt: "dismissed: ...
+  Do not report it again unless the current code makes it worse"). Een issue
+  comment komt nooit in de reviewer-prompt.
+- De oelala-loop-doc (`docs/OELALA_LOOP.md`, regel 189) zei "reply on the
+  thread with the evidence ... Leave the thread open for the human" —
+  tegenstrijdig: een open thread telt niet. #291 deed het wél goed (reply in
+  thread + resolved) maar er was daarna geen `/review` meer; #325's 4
+  `[backlog] Degraded semantics`-threads (app.py:5016) hadden 0 replies.
+- Fix: `ANSWER_HINT` + `<sub>`-regel onder de findings in
+  `render_review_body()` (alleen bij findings), tests
+  `test_answer_hint_is_shown_with_findings` en
+  `test_answer_hint_is_absent_without_findings`. De hint staat in elke
+  caller-review (49 repo's), ook zonder eigen doc.
+- Overwogen, nog niet gebouwd: `/recheck`-commando (adjudicator kijkt de
+  uitleg van de agent na en dismisset bij akkoord de eigen CHANGES_REQUESTED
+  review via `PUT .../reviews/{id}/dismissals`); operator koos eerst de
+  bestaande route (reply + resolve + `/review`).
+
+## 2026-12-24 — Antwoord-contract deel 2: dismissed-threads waren uitgeschakeld in de PR-Piet-route
+
+- Gemeten op m0nklabs/pr-piet #31: finding-thread beantwoord (m0nk111) en
+  resolved (17:37Z), volgende review (17:39:50Z) herhaalde exact dezelfde
+  finding. Oorzaak in de fork: `_review_finding_state_enabled()` keert bij
+  `config.publish_output=false` (onze workflow, beide tiers) direct terug;
+  `_load_dismissed_key_issues()` wordt dan nooit aangeroepen en de fallback
+  `_load_pr_piet_findings_state()` → `render_previous_findings(state, max_chars)`
+  kreeg geen dismissed-lijst. Tweede poort: `_iter_review_threads` eist de
+  upstream-marker `<!-- pr-agent-key-issue-location: <12 hex> -->` op de
+  root-comment, die onze inline comments niet hadden (alleen `pr-piet-tier`).
+  Auto-resolved threads (resolve_threads-job, github-actions) tellen bewust
+  niet: `resolvedBy.login` == agent-login wordt overgeslagen.
+- Fix (twee PR's): m0nklabs/pr-agent #2 — fallback geeft
+  `_load_dismissed_key_issues()` mee en `render_previous_findings` matcht een
+  dismissed thread op path+body-fingerprint tegen een PR-Piet-markerfinding
+  (ids zijn `path::header`, geen fingerprint); pr-piet #31 —
+  `key_issue_location_marker()` in `scripts/submit_review.py` zet de marker op
+  elke inline comment (formule = fork's key_issue_fingerprint +
+  key_issue_location_fingerprint), en de `ANSWER_HINT` noemt dat een door
+  PR-Piet zelf geresolvde thread niet telt.
+- Gevolg voor caller-loops: reply in de thread + resolve door een account
+  anders dan github-actions[bot] → volgende review ziet de finding als
+  `dismissed` met de laatste reply in de prompt.
