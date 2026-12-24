@@ -1331,7 +1331,9 @@ def identity_for_body(raw_body: str, heading: str = DEFAULT_REVIEW_HEADING) -> s
 ANSWER_HINT = (
     "<sub>Answering a finding: reply in its thread and resolve the thread (a thread "
     "PR-Piet resolves itself does not count) — the next PR-Piet review reads the last "
-    "reply as a dismissed finding. A comment in the PR conversation is not read.</sub>"
+    "reply as a dismissed finding. A comment in the PR conversation is not read. "
+    "A /review within 15 minutes of the previous PR-Piet review on the same head and "
+    "model is skipped as a duplicate — wait out the window or push a commit.</sub>"
 )
 
 

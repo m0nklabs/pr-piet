@@ -109,6 +109,7 @@ class TestRenderReviewBody(unittest.TestCase):
             self.assertIn("<sub>Answering a finding:", body)
             self.assertIn("resolve the thread", body)
             self.assertIn("PR conversation is not read", body)
+            self.assertIn("skipped as a duplicate", body)
             self.assertTrue(body.endswith("</sub>"), body[-40:])
 
     def test_answer_hint_is_absent_without_findings(self):
