@@ -105,6 +105,7 @@ class TestRenderReviewBody(unittest.TestCase):
         """Agents learn where an answer is read: the last reply of a resolved thread."""
         for payload in (data(BLOCKING), data(NONBLOCKING), data(BLOCKING, NONBLOCKING)):
             body = render_review_body(payload, HEAD)
+            self.assertEqual(body.count("<sub>Answering a finding:"), 1)
             self.assertIn("<sub>Answering a finding:", body)
             self.assertIn("resolve the thread", body)
             self.assertIn("PR conversation is not read", body)
