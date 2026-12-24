@@ -363,9 +363,11 @@ pr-agent-comment op terug.
   review een finding waarvan de thread wel beantwoord en resolved was, tot de
   fallback-fix er was. Sinds 24 dec noemt dezelfde hint ook de dedupe: een
   `/review` op dezelfde head+model binnen 15 min na de vorige PR-Piet-review
-  wordt stil overgeslagen (`submit_review.py --dedupe-window-minutes 15`;
-  `find_reviews_for_head` + `model_in_body`) — wacht het venster uit of push
-  een commit, anders gebeurt er na reply+resolve op een onveranderde head niets.
+  wordt stil overgeslagen (`submit_review.py --dedupe-window-minutes`, default
+  15, 0 = dedupe uit; `find_reviews_for_head` + `model_in_body`) — wacht het
+  venster uit of push een commit, anders gebeurt er na reply+resolve op een
+  onveranderde head niets. De hint noemt het geconfigureerde aantal minuten
+  (`answer_hint(args.dedupe_window_minutes)`) en laat de dedupe-zin weg bij 0.
 - **Closed/merged PR → review overgeslagen.** Als de PR al gesloten of
   gemerged is op het moment dat de run start, is een review nutteloos
   (modeltijd weggooien). `review_tier1` heeft daarom een vroege `pr-state`
