@@ -1087,3 +1087,22 @@
 - Gevolg voor caller-loops: reply in de thread + resolve door een account
   anders dan github-actions[bot] → volgende review ziet de finding als
   `dismissed` met de laatste reply in de prompt.
+
+## 2026-12-24 — Patchless toegevoegde bestanden: inline threads (en dus reply+resolve) weer mogelijk
+
+- Sluitpost meldde op oelala #292 (head 1a6b6c4): 0 inline threads op verse
+  reviews; log "(3 inline thread(s) overgeslagen: locatie niet op toegevoegde
+  diff-regel)". `pulls/292/files` geeft voor `scripts/audit_legacy_references.py`
+  (status added, 6349 regels) `has_patch: null` / geen `patch`;
+  `get_added_lines_per_file` leverde daarom een lege set en
+  `filter_resolvable_comments` skipte alle comments. De findings stonden alleen
+  in de `pr-piet-findings:v1`-marker: geen thread om in te replyen → geen
+  dismissal.
+- Geprobeerd op pr-piet-test#53 (6501-regelig toegevoegd bestand): de reviews
+  API accepteert inline comments op zulke regels gewoon — losse comment op
+  regel 100 en een review-bundle-comment op regel 6000, beide met `line` +
+  `side: RIGHT` (`commit_id` verplicht). De blokkade was dus onze eigen filter.
+- Fix: in `get_added_lines_per_file` telt een patchless `added` bestand als
+  1..`additions` toegevoegd; een patchless `modified` bestand blijft geskipt
+  (geen toegevoegd/context-onderscheid zonder patch). Tests:
+  `tests/test_added_lines_patchless.py`.

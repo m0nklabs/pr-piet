@@ -215,6 +215,15 @@ pr-agent-comment op terug.
   regels per bestand (`get_added_lines_per_file`) en filtert niet-resolvable
   threads (skip) — de samenvatting blijft altijd als formele review staan.
   Dit is inherent aan de GitHub API, niet te omzeilen met lijn-nummering.
+  **Grote bestanden zonder patch (2026-12-24):** GitHub laat `patch` weg
+  (`has_patch: false`) bij een grote diff, maar de reviews API resolveert
+  inline comments op die regels wél (gemeten op pr-piet-test#53: regel 100 en
+  6000 geaccepteerd). Voor een `added` bestand telt daarom elke regel
+  1..`additions` als toegevoegd (`get_added_lines_per_file`); een patchless
+  `modified` bestand blijft geskipt (zonder patch geen onderscheid tussen
+  toegevoegde en contextregels → 422-guard). Bewezen op oelala #292: het
+  ontbreken van inline threads op `scripts/audit_legacy_references.py` (6349
+  regels, `added`) maakte reply+resolve onmogelijk tot deze fix.
 - **Dedup heeft TWEE paden (gecorrigeerd 2026-11-08; de oude tekst hier
   beweerde dat dedup alléén fallback-reviews raakt, wat de code tegenspreekt).**
   1. **Fallback-pad** (`review_data is None`): geen verse JSON, dus we zouden
