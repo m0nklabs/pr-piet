@@ -1306,6 +1306,18 @@ def identity_for_body(raw_body: str, heading: str = DEFAULT_REVIEW_HEADING) -> s
     )
 
 
+# Answer hint under every review that carries findings (operator request 2026-12-24).
+# The next review reads only the last reply of a RESOLVED bot thread as a
+# `dismissed` finding (fork: _load_dismissed_key_issues -> render_previous_findings);
+# a PR conversation comment never reaches the reviewer prompt. The hint is wrapped in
+# <sub> so it is small on GitHub; an agent reads the raw body anyway.
+ANSWER_HINT = (
+    "<sub>Answering a finding: reply in its review thread, then resolve the thread — "
+    "the next PR-Piet review reads the last reply of a resolved bot thread as a "
+    "dismissed finding. A comment in the PR conversation is not read.</sub>"
+)
+
+
 def render_review_body(
     review_data: dict | None,
     commit_sha: str = "",
@@ -1383,6 +1395,7 @@ def render_review_body(
                 if text_line.strip():
                     lines.append(f"   {text_line.strip()}")
             lines.append("")
+        lines.append(ANSWER_HINT)
     elif no_reviewable:
         lines += [
             "",

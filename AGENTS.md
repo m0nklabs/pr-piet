@@ -338,6 +338,15 @@ pr-agent-comment op terug.
      niet meer cancelt (gecancelde run = gefaalde required check = UNSTABLE).
      Bestaande callers (49 repos) kunnen dat overnemen bij hun volgende
      caller-update — niet geforceerd.
+- **Antwoord-contract voor agents (2026-12-24).** De volgende review leest
+  alleen de **laatste reply van een resolved bot-thread** als
+  `dismissed`-finding (fork: `pr_reviewer.py:_load_dismissed_key_issues` →
+  `review_finding_state.py:render_previous_findings`); een comment in de
+  PR-conversatie (issue comment) komt nooit in de reviewer-prompt. Daarom
+  draagt elke review-body met bevindingen een `<sub>`-hint onderaan
+  (`ANSWER_HINT` in `scripts/submit_review.py`): *reply in the thread and
+  resolve the thread*. Bewezen op oelala #325 (24 dec 2026): antwoorden als
+  issue-comment zijn nooit gezien; #291 (reply in thread + resolved) wel.
 - **Closed/merged PR → review overgeslagen.** Als de PR al gesloten of
   gemerged is op het moment dat de run start, is een review nutteloos
   (modeltijd weggooien). `review_tier1` heeft daarom een vroege `pr-state`
