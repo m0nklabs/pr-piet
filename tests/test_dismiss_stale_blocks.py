@@ -9,10 +9,11 @@ mergeStateStatus to BLOCKED. A fresh PR-Piet review on the current head with no
 blocking findings supersedes the bot's own earlier blocking reviews; they are
 dismissed with a message naming the superseding review.
 
-Guards: only a full, fresh, primary (tier-1) review dismisses (dismissal_allowed
-mirrors cleanup_allowed: not incremental, not a second opinion, state_ok,
-not --keep-threads), only the bot's own reviews older than the new one, only
-blocks of its own tier, never a human review, and never when the head moved.
+Guards: only a full, fresh review dismisses (dismissal_allowed mirrors
+cleanup_allowed: not incremental, state_ok, not --keep-threads), only the bot's
+own reviews older than the new one, only blocks of its own tier (a second
+opinion supersedes only tier-2 blocks; unmarked = tier 1), never a human
+review, and never when the head moved.
 """
 
 import sys
@@ -127,15 +128,13 @@ def test_failed_dismissal_is_not_fatal():
 
 
 def test_dismissal_gate_mirrors_the_thread_cleanup_gate():
-    assert sr.dismissal_allowed(second_opinion=False, keep_threads=False,
+    assert sr.dismissal_allowed(keep_threads=False,
                                 state_ok=True, review_is_incremental=False) is True
-    assert sr.dismissal_allowed(second_opinion=True, keep_threads=False,
+    assert sr.dismissal_allowed(keep_threads=True,
                                 state_ok=True, review_is_incremental=False) is False
-    assert sr.dismissal_allowed(second_opinion=False, keep_threads=True,
-                                state_ok=True, review_is_incremental=False) is False
-    assert sr.dismissal_allowed(second_opinion=False, keep_threads=False,
+    assert sr.dismissal_allowed(keep_threads=False,
                                 state_ok=False, review_is_incremental=False) is False
-    assert sr.dismissal_allowed(second_opinion=False, keep_threads=False,
+    assert sr.dismissal_allowed(keep_threads=False,
                                 state_ok=True, review_is_incremental=True) is False
 
 

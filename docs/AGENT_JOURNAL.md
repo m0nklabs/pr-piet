@@ -1126,13 +1126,15 @@
   event != REQUEST_CHANGES en ongewijzigde head worden eigen (zelfde
   bot-account, id < nieuwe review-id) CHANGES_REQUESTED-reviews gedismist via
   PUT /pulls/{n}/reviews/{id}/dismissals met "Superseded by PR-Piet review
-  <id> on <head>: no blocking findings". Gate (review-bevinding op pr-piet#34,
-  [verified-bug]): alleen een volledige, verse, primaire (tier-1) review mag
-  een blokkade superseden — incrementeel (delta-only), second opinion (tier 2),
-  fallback-body (state_ok false) en --keep-threads slaan de dismiss over; per
-  review wordt de tier uit de `pr-piet-tier`-marker op de inline comments
-  gehaald (ongemarkeerd = tier 1) en alleen blokkades van dezelfde tier tellen.
-  Nooit fataal, nooit een humane review, geen dismiss bij REQUEST_CHANGES of
-  verschoven head. Tests: tests/test_dismiss_stale_blocks.py.
+  <id> on <head>: no blocking findings". Gate (review-bevindingen op pr-piet#34):
+  alleen een volledige, verse review mag een blokkade superseden —
+  incrementeel (delta-only), fallback-body (state_ok false) en --keep-threads
+  slaan de dismiss over; per review wordt de tier uit de `pr-piet-tier`-marker
+  op de inline comments gehaald (ongemarkeerd = tier 1) en alleen blokkades van
+  dezelfde tier tellen — een tier-2 second opinion supersedt alleen tier-2
+  blokkades (hij kan zelf REQUEST_CHANGES posten, bv. via /review2), een
+  tier-1 review raakt een tier-2 blokkade nooit aan. Nooit fataal, nooit een
+  humane review, geen dismiss bij REQUEST_CHANGES of verschoven head. Tests:
+  tests/test_dismiss_stale_blocks.py.
 - Zie de eerdere "overwogen, nog niet gebouwd"-notitie van 2026-12-24 (/recheck
   met dismissal); dit is de mechanische variant zonder adjudicator.

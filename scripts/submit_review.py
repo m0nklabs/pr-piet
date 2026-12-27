@@ -356,20 +356,20 @@ def cleanup_allowed(
 
 
 def dismissal_allowed(
-    *, second_opinion: bool, keep_threads: bool, state_ok: bool,
-    review_is_incremental: bool,
+    *, keep_threads: bool, state_ok: bool, review_is_incremental: bool,
 ) -> bool:
     """May this review dismiss the bot's own earlier CHANGES_REQUESTED reviews?
 
-    Same exclusions as cleanup_allowed for threads, plus the second opinion:
+    Mirrors cleanup_allowed for threads:
     - an INCREMENTAL (delta-only) review did not look at the rest of the diff;
-    - a SECOND OPINION has its own finding set and is not the primary gate;
     - a fallback body (state_ok false) is not a fresh review;
     - --keep-threads asks to leave the earlier state alone.
-    Only a full, fresh, primary (tier-1) review supersedes a block.
+    A second opinion (tier 2) is not excluded here: it can post REQUEST_CHANGES
+    itself (verdict_from_review is the same for both tiers, and /review2 runs
+    tier 2 alone), so it must also be able to supersede its own tier's block.
+    Which blocks a review may clear is decided per review by the tier filter in
+    dismiss_stale_changes_requested() (self_tier == the posted review's tier).
     """
-    if second_opinion:
-        return False
     return cleanup_allowed(
         keep_threads=keep_threads, state_ok=state_ok,
         review_is_incremental=review_is_incremental,
@@ -2283,13 +2283,11 @@ def main() -> int:
             body or "", had_fresh_body, flag=args.incremental
         )
         if not dismissal_allowed(
-            second_opinion=is_second_opinion(args.heading),
             keep_threads=args.keep_threads,
             state_ok=state_ok,
             review_is_incremental=incremental,
         ):
             print("(stale CHANGES_REQUESTED niet gedismissed: "
-                  f"second_opinion={is_second_opinion(args.heading)} "
                   f"keep_threads={args.keep_threads} state_ok={state_ok} "
                   f"incremental={incremental})", file=sys.stderr)
             return
