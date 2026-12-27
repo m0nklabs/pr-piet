@@ -1143,8 +1143,13 @@
   en alleen reviews met PR-Piets eigen `<!-- pr-piet-review:v1 head=<sha> -->`-
   marker mogen ooit gedismist worden (een andere workflow deelt de
   github-actions[bot]-login); de marker-append is een helper
-  (`append_review_markers`) met eigen tests. Nooit fataal, nooit een humane
-  review, geen dismiss bij REQUEST_CHANGES of verschoven head. Tests:
+  (`append_review_markers`) met eigen tests. Review 6521866459 op #34: de
+  review-comments-fetch draait alleen nog als een kandidaat geen body-tier
+  heeft (comment-zware PR's betalen niets als alle kandidaten hun tier in de
+  body dragen), en de gate+aanroep is een module-level helper
+  (`maybe_dismiss_blocks_for_review`) met een forwarding-test voor event,
+  self_tier en de incremental-vlag. Nooit fataal, nooit een humane review, geen
+  dismiss bij REQUEST_CHANGES of verschoven head. Tests:
   tests/test_dismiss_stale_blocks.py.
 - Zie de eerdere "overwogen, nog niet gebouwd"-notitie van 2026-12-24 (/recheck
   met dismissal); dit is de mechanische variant zonder adjudicator.

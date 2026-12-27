@@ -621,25 +621,7 @@ def dismiss_stale_changes_requested(
     posted_id = (posted or {}).get("id")
     if not login or not isinstance(posted_id, int):
         return 0
-    # Tier per review from the pr-piet-tier marker on its inline comments.
-    tiers_by_review: dict[int, set[int]] = {}
-    page = 1
-    while True:
-        url = f"{API}/repos/{repo}/pulls/{pr_number}/comments?per_page=100&page={page}"
-        review_comments = _request("GET", url, token)
-        if not isinstance(review_comments, list):
-            print("::warning::stale CHANGES_REQUESTED niet gedismissed: "
-                  "review-comments niet leesbaar", file=sys.stderr)
-            return 0
-        for comment in review_comments:
-            rid = comment.get("pull_request_review_id")
-            match = _THREAD_TIER.search(comment.get("body") or "")
-            if isinstance(rid, int) and match:
-                tiers_by_review.setdefault(rid, set()).add(int(match.group(1)))
-        if len(review_comments) < 100:
-            break
-        page += 1
-    stale: list[dict] = []
+    candidates: list[dict] = []
     page = 1
     while True:
         url = f"{API}/repos/{repo}/pulls/{pr_number}/reviews?per_page=100&page={page}"
@@ -654,24 +636,53 @@ def dismiss_stale_changes_requested(
             rid = rv.get("id")
             if not isinstance(rid, int) or rid >= posted_id:
                 continue
-            body_text = rv.get("body") or ""
-            if not _PR_PIET_REVIEW_MARKER.search(body_text):
+            if not _PR_PIET_REVIEW_MARKER.search(rv.get("body") or ""):
                 # Another workflow's review shares the github-actions[bot] login:
                 # only a PR-Piet review (head marker) may be superseded.
                 continue
-            body_tier = review_body_tier(body_text)
-            if body_tier is not None:
-                tiers = {body_tier}
-            else:
-                tiers = tiers_by_review.get(rid) or set()
-            if tiers and tiers != {self_tier}:
-                continue  # another tier's finding set is not ours to supersede
-            if not tiers and self_tier != 1:
-                continue  # unmarked (older) reviews count as tier 1
-            stale.append(rv)
+            candidates.append(rv)
         if len(reviews) < 100:
             break
         page += 1
+    if not candidates:
+        return 0
+    # The inline pr-piet-tier markers are only a fallback for older reviews
+    # without the body tier marker: the PR's review comments are fetched only
+    # when a candidate needs them (comment-heavy PRs pay nothing otherwise).
+    need_comments = [
+        rv for rv in candidates if review_body_tier(rv.get("body") or "") is None
+    ]
+    tiers_by_review: dict[int, set[int]] = {}
+    if need_comments:
+        page = 1
+        while True:
+            url = f"{API}/repos/{repo}/pulls/{pr_number}/comments?per_page=100&page={page}"
+            review_comments = _request("GET", url, token)
+            if not isinstance(review_comments, list):
+                print("::warning::stale CHANGES_REQUESTED niet gedismissed: "
+                      "review-comments niet leesbaar", file=sys.stderr)
+                return 0
+            for comment in review_comments:
+                rid = comment.get("pull_request_review_id")
+                match = _THREAD_TIER.search(comment.get("body") or "")
+                if isinstance(rid, int) and match:
+                    tiers_by_review.setdefault(rid, set()).add(int(match.group(1)))
+            if len(review_comments) < 100:
+                break
+            page += 1
+    stale: list[dict] = []
+    for rv in candidates:
+        rid = rv.get("id")
+        body_tier = review_body_tier(rv.get("body") or "")
+        if body_tier is not None:
+            tiers = {body_tier}
+        else:
+            tiers = tiers_by_review.get(rid) or set()
+        if tiers and tiers != {self_tier}:
+            continue  # another tier's finding set is not ours to supersede
+        if not tiers and self_tier != 1:
+            continue  # unmarked (older) reviews count as tier 1
+        stale.append(rv)
     dismissed = 0
     for rv in stale:
         rid = rv.get("id")
@@ -693,6 +704,32 @@ def dismiss_stale_changes_requested(
                 file=sys.stderr,
             )
     return dismissed
+
+
+def maybe_dismiss_blocks_for_review(
+    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str, event: str,
+    *, body: str = "", had_fresh_body: bool = False, incremental_flag: bool = False,
+    keep_threads: bool = False, state_ok: bool = False, self_tier: int = 1,
+) -> int:
+    """Gate and run the stale-block dismissal after a successful review POST.
+
+    Module-level (was the inner closure inside main) so the wiring is testable:
+    the incremental flag, the event and self_tier are forwarded here.
+    """
+    incremental = review_is_incremental(
+        body or "", had_fresh_body, flag=incremental_flag
+    )
+    if not dismissal_allowed(
+        keep_threads=keep_threads, state_ok=state_ok,
+        review_is_incremental=incremental,
+    ):
+        print("(stale CHANGES_REQUESTED niet gedismissed: "
+              f"keep_threads={keep_threads} state_ok={state_ok} "
+              f"incremental={incremental})", file=sys.stderr)
+        return 0
+    return maybe_dismiss_stale_blocks(
+        repo, pr_number, token, posted, reviewed_sha, event, self_tier=self_tier
+    )
 
 
 def maybe_dismiss_stale_blocks(
@@ -2344,21 +2381,11 @@ def main() -> int:
         review never clears a tier-2 block and a tier-2 review clears only
         tier-2 blocks. Never fatal.
         """
-        incremental = review_is_incremental(
-            body or "", had_fresh_body, flag=args.incremental
-        )
-        if not dismissal_allowed(
-            keep_threads=args.keep_threads,
-            state_ok=state_ok,
-            review_is_incremental=incremental,
-        ):
-            print("(stale CHANGES_REQUESTED niet gedismissed: "
-                  f"keep_threads={args.keep_threads} state_ok={state_ok} "
-                  f"incremental={incremental})", file=sys.stderr)
-            return
-        maybe_dismiss_stale_blocks(
+        maybe_dismiss_blocks_for_review(
             repo, args.pr_number, token, posted, commit_sha or "", event,
-            self_tier=comment_tier,
+            body=body or "", had_fresh_body=had_fresh_body,
+            incremental_flag=args.incremental, keep_threads=args.keep_threads,
+            state_ok=state_ok, self_tier=comment_tier,
         )
 
     # 4f. Review lock (docs/design-review-lock.md): acquired once, before the

@@ -248,3 +248,70 @@ def test_append_review_markers_puts_the_tier_in_the_body():
         sr._review_tier_marker(2)
     )
     assert sr.append_review_markers("", "abcdef1234567890", 1) == ""
+
+
+def test_body_tier_reviews_skip_the_review_comments_fetch():
+    """Comment fetch is a fallback only: body tier markers avoid the extra GETs."""
+    reviews = [
+        {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT,
+         "body": REVIEW_MARK + "\n\n<!-- pr-piet-review-tier:1 -->"},
+        POSTED,
+    ]
+    calls = []
+
+    def fake(method, url, token, payload=None):
+        calls.append((method, url))
+        if method == "GET":
+            if "/reviews" in url:
+                return reviews
+            if "/comments" in url:
+                raise AssertionError("comment fetch should not happen")
+            if url.rstrip("/").endswith("292"):
+                return {"head": {"sha": HEAD}}
+        return {}
+
+    with mock.patch.object(sr, "_request", side_effect=fake):
+        dismissed = sr.maybe_dismiss_blocks_for_review(
+            "o/r", "292", "t", POSTED, HEAD, "COMMENT",
+            body="## full", had_fresh_body=True, incremental_flag=False,
+            keep_threads=False, state_ok=True, self_tier=1,
+        )
+    assert dismissed == 1
+    assert not any("/comments" in u for _, u in calls)
+
+
+def test_glue_forwards_event_self_tier_and_incremental_flag():
+    calls = []
+    with mock.patch.object(sr, "_request", side_effect=_fake_request(calls)):
+        assert sr.maybe_dismiss_blocks_for_review(
+            "o/r", "292", "t", POSTED, HEAD, "COMMENT",
+            body="## full", had_fresh_body=True, incremental_flag=True,
+            keep_threads=False, state_ok=True, self_tier=1,
+        ) == 0
+    assert not any(m == "PUT" for m, _, _ in calls), "incremental run must not dismiss"
+
+    calls.clear()
+    with mock.patch.object(sr, "_request", side_effect=_fake_request(calls)):
+        n = sr.maybe_dismiss_blocks_for_review(
+            "o/r", "292", "t", POSTED, HEAD, "COMMENT",
+            body="## full", had_fresh_body=True, incremental_flag=False,
+            keep_threads=False, state_ok=True, self_tier=2,
+        )
+    puts = [u for m, u, _ in calls if m == "PUT"]
+    assert n == 1 and len(puts) == 1 and "/reviews/120/dismissals" in puts[0]
+
+    calls.clear()
+    with mock.patch.object(sr, "_request", side_effect=_fake_request(calls)):
+        assert sr.maybe_dismiss_blocks_for_review(
+            "o/r", "292", "t", POSTED, HEAD, "REQUEST_CHANGES",
+            body="## full", had_fresh_body=True, incremental_flag=False,
+            keep_threads=False, state_ok=True, self_tier=1,
+        ) == 0
+    assert not any(m == "PUT" for m, _, _ in calls)
+
+
+def test_review_body_tier_survives_the_findings_state_marker():
+    """Step 4e appends the state marker with \\n\\n; the tier line still ends."""
+    body = sr.append_review_markers("## PR-Piet review\n", HEAD, 2)
+    body = body.rstrip() + "\n\n" + '<!-- pr-piet-findings:v1 {"findings":[]} -->'
+    assert sr.review_body_tier(body) == 2
