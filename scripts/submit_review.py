@@ -504,7 +504,39 @@ def _review_marker(commit_sha: str) -> str:
     return f"<!-- pr-piet-review:v1 head={commit_sha} -->"
 
 
-_REVIEW_TIER = re.compile(r"<!--\s*pr-piet-review-tier:(?P<tier>[12])\s*-->")
+# Standalone line only, and the LAST match wins: a finding's text can quote the
+# literal marker (this repo's own tests do) and that quoted copy must not be
+# read as this review's tier.
+_REVIEW_TIER = re.compile(
+    r"(?:\A|\n)[ \t]*<!--\s*pr-piet-review-tier:(?P<tier>[12])\s*-->[ \t]*(?=\n|\Z)"
+)
+# A PR-Piet review carries its own head marker since 2026-08-26; the workflow
+# token's login (github-actions[bot]) is shared with every other workflow in the
+# repo, so the markup, not the login, is the identity that counts.
+_PR_PIET_REVIEW_MARKER = re.compile(
+    r"<!--\s*pr-piet-review:v1 head=[0-9a-f]{7,40}\s*-->"
+)
+
+
+def review_body_tier(body: str) -> int | None:
+    """Tier from a review body's own standalone pr-piet-review-tier marker."""
+    tiers = [int(m.group("tier")) for m in _REVIEW_TIER.finditer(body or "")]
+    return tiers[-1] if tiers else None
+
+
+def append_review_markers(body: str, commit_sha: str, tier: int) -> str:
+    """Append the review marker and the review-tier marker to a review body.
+
+    Step 4d: the head marker lets a later run recognise the review, the tier
+    marker lets a later run tell whether a CHANGES_REQUESTED block belongs to
+    tier 1 or the tier-2 second opinion even when the review has no inline
+    comments.
+    """
+    if not body:
+        return body
+    if commit_sha:
+        body = body.rstrip() + "\n\n" + _review_marker(commit_sha)
+    return body.rstrip() + "\n\n" + _review_tier_marker(tier)
 
 
 def _review_tier_marker(tier: int) -> str:
@@ -573,8 +605,9 @@ def dismiss_stale_changes_requested(
     dismissed with a message naming the superseding review.
 
     Only reviews by the account that posted ``posted`` (and only when that is a
-    bot) are touched, and only ones created before it (id < posted id); a human
-    reviewer's request is never dismissed. Only a block of the same tier is
+    bot), carrying PR-Piet's own review head marker (other workflows share the
+    github-actions[bot] login) and created before it (id < posted id) are
+    touched; a human reviewer's request is never dismissed. Only a block of the same tier is
     superseded: the tier comes from the review body's pr-piet-review-tier marker
     (every review posted by this version carries it), falling back to the
     pr-piet-tier markers on the review's inline comments for older reviews; a
@@ -621,9 +654,14 @@ def dismiss_stale_changes_requested(
             rid = rv.get("id")
             if not isinstance(rid, int) or rid >= posted_id:
                 continue
-            body_tier = _REVIEW_TIER.search(rv.get("body") or "")
-            if body_tier:
-                tiers = {int(body_tier.group("tier"))}
+            body_text = rv.get("body") or ""
+            if not _PR_PIET_REVIEW_MARKER.search(body_text):
+                # Another workflow's review shares the github-actions[bot] login:
+                # only a PR-Piet review (head marker) may be superseded.
+                continue
+            body_tier = review_body_tier(body_text)
+            if body_tier is not None:
+                tiers = {body_tier}
             else:
                 tiers = tiers_by_review.get(rid) or set()
             if tiers and tiers != {self_tier}:
@@ -2201,14 +2239,11 @@ def main() -> int:
             dedupe_window_minutes=args.dedupe_window_minutes,
         )
 
-    # 4d. Marker in de review-body zodat latere runs de review herkennen.
-    if body and commit_sha:
-        body = body.rstrip() + "\n\n" + _review_marker(commit_sha)
-    # De tier staat in de review-body zelf (niet alleen op de inline comments):
-    # een review zonder inline comments heeft anders geen tier en een tier-1
-    # review zou een tier-2-blokkade verkeerd toerekenen en dismissen.
-    if body:
-        body = body.rstrip() + "\n\n" + _review_tier_marker(comment_tier)
+    # 4d. Markers in de review-body zodat latere runs de review herkennen en de
+    # tier kunnen toerekenen: de tier staat in de body zelf (niet alleen op de
+    # inline comments), want een review zonder inline comments heeft anders geen
+    # tier en een tier-1 review zou een tier-2-blokkade verkeerd toekennen.
+    body = append_review_markers(body, commit_sha, comment_tier)
 
     # 4e. Finding-state meesturen zodat de VOLGENDE run de eerdere bevindingen
     # kent (de fork rendert ze in de prompt). Alleen bij een verse review-JSON:

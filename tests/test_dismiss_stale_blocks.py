@@ -31,18 +31,26 @@ HEAD = "85394c40f9a20583b573b62ae6dd8d45d934ddea"
 POSTED = {"id": 300, "state": "COMMENTED", "user": BOT}
 
 
+REVIEW_MARK = "<!-- pr-piet-review:v1 head=abcdef1234567890abcdef1234567890abcdef12 -->"
+
+
 def _reviews():
     return [
-        {"id": 50, "state": "APPROVED", "user": BOT},
-        {"id": 90, "state": "CHANGES_REQUESTED", "user": HUMAN},
-        {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT},   # tier 1 marker
-        {"id": 120, "state": "CHANGES_REQUESTED", "user": BOT},   # tier 2 marker
-        {"id": 130, "state": "CHANGES_REQUESTED", "user": BOT},   # no comments at all
-        {"id": 200, "state": "COMMENTED", "user": BOT},
-        {"id": 250, "state": "CHANGES_REQUESTED", "user": BOT},   # tier 1 marker
+        {"id": 50, "state": "APPROVED", "user": BOT, "body": REVIEW_MARK},
+        {"id": 90, "state": "CHANGES_REQUESTED", "user": HUMAN, "body": REVIEW_MARK},
+        {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT, "body": REVIEW_MARK},
+        {"id": 120, "state": "CHANGES_REQUESTED", "user": BOT, "body": REVIEW_MARK},
+        # no comments at all; older PR-Piet review without a tier marker (tier 1)
+        {"id": 130, "state": "CHANGES_REQUESTED", "user": BOT, "body": REVIEW_MARK},
+        # another workflow in the repo posting under the same github-actions[bot]
+        # login: not a PR-Piet review, never touched
+        {"id": 140, "state": "CHANGES_REQUESTED", "user": BOT,
+         "body": "## Some other workflow gate\n\nBlocked by the deploy check."},
+        {"id": 200, "state": "COMMENTED", "user": BOT, "body": REVIEW_MARK},
+        {"id": 250, "state": "CHANGES_REQUESTED", "user": BOT, "body": REVIEW_MARK},
         # newer than the posted review (another run between our POST and the
         # dismissal): must not be touched
-        {"id": 350, "state": "CHANGES_REQUESTED", "user": BOT},
+        {"id": 350, "state": "CHANGES_REQUESTED", "user": BOT, "body": REVIEW_MARK},
         POSTED,
     ]
 
@@ -77,9 +85,10 @@ def test_only_older_same_bot_same_tier_reviews_are_dismissed():
     with mock.patch.object(sr, "_request", side_effect=_fake_request(calls)):
         dismissed = sr.dismiss_stale_changes_requested("o/r", "292", "t", POSTED, HEAD)
 
-    # dismissed: 100 (tier 1), 130 (unmarked == tier 1), 250 (tier 1).
-    # skipped: 120 (tier-2 block), 90 (human), 200 (commented), 350 (newer
-    # than ours), 50 (approved).
+    # dismissed: 100 (tier 1), 130 (unmarked old PR-Piet review == tier 1),
+    # 250 (tier 1). skipped: 120 (tier-2 block), 140 (other workflow: no
+    # PR-Piet marker), 90 (human), 200 (commented), 350 (newer than ours),
+    # 50 (approved).
     assert dismissed == 3
     puts = [c for c in calls if c[0] == "PUT"]
     urls = [u for _, u, _ in puts]
@@ -171,9 +180,11 @@ def test_review_body_tier_marker_outranks_missing_inline_comments():
     """
     reviews = [
         {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT,
-         "body": "## PR-Piet review — changes requested\n\n<!-- pr-piet-review-tier:2 -->"},
+         "body": "## PR-Piet review — changes requested\n\n" + REVIEW_MARK
+                 + "\n\n<!-- pr-piet-review-tier:2 -->"},
         {"id": 110, "state": "CHANGES_REQUESTED", "user": BOT,
-         "body": "## PR-Piet review — changes requested\n\n<!-- pr-piet-review-tier:1 -->"},
+         "body": "## PR-Piet review — changes requested\n\n" + REVIEW_MARK
+                 + "\n\n<!-- pr-piet-review-tier:1 -->"},
         POSTED,
     ]
 
@@ -207,9 +218,23 @@ def test_review_body_tier_marker_outranks_missing_inline_comments():
     assert len(puts_t2) == 1 and "/reviews/100/dismissals" in puts_t2[0]
 
 
-def test_marker_helpers_round_trip():
-    marker = sr._review_tier_marker(2)
-    match = sr._REVIEW_TIER.search("body\n\n" + marker)
-    assert match and match.group("tier") == "2"
-    assert sr._REVIEW_TIER.search(sr._review_tier_marker(1)).group("tier") == "1"
-    assert sr._REVIEW_TIER.search("no marker here") is None
+def test_review_body_tier_is_a_standalone_marker_and_the_last_one_wins():
+    # a finding's text quoting the literal marker (not on its own line) must not count
+    quoted = "The test data contains the literal <!-- pr-piet-review-tier:2 --> inline.\n"
+    body = quoted + REVIEW_MARK + "\n\n<!-- pr-piet-review-tier:1 -->"
+    assert sr.review_body_tier(body) == 1
+    assert sr.review_body_tier("no marker here") is None
+    assert sr.review_body_tier("x <!-- pr-piet-review-tier:2 --> y") is None
+
+
+def test_append_review_markers_puts_the_tier_in_the_body():
+    for tier in (1, 2):
+        body = sr.append_review_markers("## PR-Piet review\n", "abcdef1234567890", tier)
+        assert body.endswith(sr._review_tier_marker(tier))
+        assert sr._review_marker("abcdef1234567890") in body
+        assert sr.review_body_tier(body) == tier
+    # fallback body without a head still gets its tier
+    assert sr.append_review_markers("## fallback", "", 2).endswith(
+        sr._review_tier_marker(2)
+    )
+    assert sr.append_review_markers("", "abcdef1234567890", 1) == ""

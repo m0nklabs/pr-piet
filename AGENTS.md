@@ -126,13 +126,16 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
    `PUT .../reviews/{id}/dismissals`). Only a full, fresh review supersedes a
    block (`dismissal_allowed` mirrors `cleanup_allowed`): an incremental/
    delta-only run, a fallback body (`state_ok` false) or `--keep-threads` skips
-   the dismissal, and only blocks of the SAME tier are dismissed (tier from the
-   `<!-- pr-piet-review-tier:N -->` marker in every review body, falling back to
-   the `pr-piet-tier` markers on the review's inline comments for older reviews;
-   unmarked old reviews = tier 1): a tier-2 second opinion supersedes only
-   tier-2 blocks, a tier-1 review never clears a tier-2 block. A
-   `REQUEST_CHANGES` verdict or a moved head skips it too; human reviews are
-   never touched.
+   the dismissal, and only blocks of the SAME tier are dismissed: the tier is
+   the standalone, last `<!-- pr-piet-review-tier:N -->` line of the review body
+   (a finding quoting the marker inline does not count), falling back to the
+   `pr-piet-tier` markers on the review's inline comments for older reviews;
+   unmarked old reviews = tier 1. Only a review carrying PR-Piet's own
+   `<!-- pr-piet-review:v1 head=<sha> -->` marker can be superseded at all
+   (another workflow shares the `github-actions[bot]` login). So a tier-2 second
+   opinion supersedes only tier-2 blocks and a tier-1 review never clears a
+   tier-2 block. A `REQUEST_CHANGES` verdict or a moved head skips it too; human
+   reviews are never touched.
 9. **PR-Piet draagt geen productcode bij aan doel-repos** (gecorrigeerd
    2026-11-07; de oude tekst verbood élke commit in doel-repos en sprak
    daarmee de eigen Phase-3-status tegen, waarin de caller in 49/49 repo's is

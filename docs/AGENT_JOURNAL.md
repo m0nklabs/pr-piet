@@ -1138,7 +1138,13 @@
   tier-2 blokkade nooit aan. De review-body-marker bestaat omdat een tier-2
   review zonder inline comments (alle locaties onresolvable of de fallback-POST)
   anders geen tier had en als tier 1 gedismist zou worden (review 6521662978 op
-  pr-piet#34). Nooit fataal, nooit een humane review, geen dismiss bij
-  REQUEST_CHANGES of verschoven head. Tests: tests/test_dismiss_stale_blocks.py.
+  pr-piet#34). Uit review 6521782118 op #34: de tier-marker telt alleen als
+  standalone regel (laatste wint; een finding die de literal quote telt niet),
+  en alleen reviews met PR-Piets eigen `<!-- pr-piet-review:v1 head=<sha> -->`-
+  marker mogen ooit gedismist worden (een andere workflow deelt de
+  github-actions[bot]-login); de marker-append is een helper
+  (`append_review_markers`) met eigen tests. Nooit fataal, nooit een humane
+  review, geen dismiss bij REQUEST_CHANGES of verschoven head. Tests:
+  tests/test_dismiss_stale_blocks.py.
 - Zie de eerdere "overwogen, nog niet gebouwd"-notitie van 2026-12-24 (/recheck
   met dismissal); dit is de mechanische variant zonder adjudicator.
