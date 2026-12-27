@@ -233,6 +233,13 @@ def test_review_body_tier_is_a_standalone_marker_and_the_last_one_wins():
     quoted = "The test data contains the literal <!-- pr-piet-review-tier:2 --> inline.\n"
     body = quoted + REVIEW_MARK + "\n\n<!-- pr-piet-review-tier:1 -->"
     assert sr.review_body_tier(body) == 1
+    # a finding block quoting the marker on its OWN line before the real marker:
+    # the appended (last) marker still wins, so a first-match regression fails here
+    own_line_quote = (
+        "A finding quotes:\n\n<!-- pr-piet-review-tier:2 -->\n\n"
+        "as an example.\n\n" + REVIEW_MARK + "\n\n<!-- pr-piet-review-tier:1 -->"
+    )
+    assert sr.review_body_tier(own_line_quote) == 1
     assert sr.review_body_tier("no marker here") is None
     assert sr.review_body_tier("x <!-- pr-piet-review-tier:2 --> y") is None
 
