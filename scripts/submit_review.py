@@ -355,6 +355,27 @@ def cleanup_allowed(
     return True
 
 
+def dismissal_allowed(
+    *, keep_threads: bool, state_ok: bool, review_is_incremental: bool,
+) -> bool:
+    """May this review dismiss the bot's own earlier CHANGES_REQUESTED reviews?
+
+    Mirrors cleanup_allowed for threads:
+    - an INCREMENTAL (delta-only) review did not look at the rest of the diff;
+    - a fallback body (state_ok false) is not a fresh review;
+    - --keep-threads asks to leave the earlier state alone.
+    A second opinion (tier 2) is not excluded here: it can post REQUEST_CHANGES
+    itself (verdict_from_review is the same for both tiers, and /review2 runs
+    tier 2 alone), so it must also be able to supersede its own tier's block.
+    Which blocks a review may clear is decided per review by the tier filter in
+    dismiss_stale_changes_requested() (self_tier == the posted review's tier).
+    """
+    return cleanup_allowed(
+        keep_threads=keep_threads, state_ok=state_ok,
+        review_is_incremental=review_is_incremental,
+    )
+
+
 def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
     owner, _, name = repo.partition("/")
     data = _graphql(_OPEN_THREADS_QUERY, token,
@@ -483,6 +504,52 @@ def _review_marker(commit_sha: str) -> str:
     return f"<!-- pr-piet-review:v1 head={commit_sha} -->"
 
 
+# Standalone line only, and the LAST match wins: a finding's text can quote the
+# literal marker (this repo's own tests do) and that quoted copy must not be
+# read as this review's tier.
+_REVIEW_TIER = re.compile(
+    r"(?:\A|\n)[ \t]*<!--\s*pr-piet-review-tier:(?P<tier>[12])\s*-->[ \t]*(?=\n|\Z)"
+)
+# A PR-Piet review carries its own head marker since 2026-08-26; the workflow
+# token's login (github-actions[bot]) is shared with every other workflow in the
+# repo, so the markup, not the login, is the identity that counts.
+_PR_PIET_REVIEW_MARKER = re.compile(
+    r"<!--\s*pr-piet-review:v1 head=[0-9a-f]{7,40}\s*-->"
+)
+
+
+def review_body_tier(body: str) -> int | None:
+    """Tier from a review body's own standalone pr-piet-review-tier marker."""
+    tiers = [int(m.group("tier")) for m in _REVIEW_TIER.finditer(body or "")]
+    return tiers[-1] if tiers else None
+
+
+def append_review_markers(body: str, commit_sha: str, tier: int) -> str:
+    """Append the review marker and the review-tier marker to a review body.
+
+    Step 4d: the head marker lets a later run recognise the review, the tier
+    marker lets a later run tell whether a CHANGES_REQUESTED block belongs to
+    tier 1 or the tier-2 second opinion even when the review has no inline
+    comments.
+    """
+    if not body:
+        return body
+    if commit_sha:
+        body = body.rstrip() + "\n\n" + _review_marker(commit_sha)
+    return body.rstrip() + "\n\n" + _review_tier_marker(tier)
+
+
+def _review_tier_marker(tier: int) -> str:
+    """Tier of this review, in the review body itself.
+
+    Inline comments carry the pr-piet-tier marker, but a review with zero inline
+    comments (all locations unresolvable, or the fallback POST) would otherwise
+    have no tier at all and a tier-1 review would misattribute a tier-2 block as
+    tier 1 and dismiss it (finding on pr-piet#34, review 6521662978).
+    """
+    return f"<!-- pr-piet-review-tier:{int(tier)} -->"
+
+
 def _review_on_head(rv: dict, commit_sha: str) -> bool:
     """Whether this formal review belongs to this head.
 
@@ -521,6 +588,190 @@ def find_reviews_for_head(
             break
         page += 1
     return found
+
+
+def dismiss_stale_changes_requested(
+    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str,
+    self_tier: int = 1,
+) -> int:
+    """Dismiss the bot's own earlier CHANGES_REQUESTED reviews superseded by this one.
+
+    GitHub keeps an undismissed CHANGES_REQUESTED review blocking a pull request
+    whatever later COMMENT reviews say, and the rulesets here do not dismiss
+    reviews on push (oelala #292, 2026-12-27: five non-blocking-only COMMENTED
+    reviews on the current head, an older CHANGES_REQUESTED still BLOCKED it).
+    A fresh PR-Piet review on the current head with no blocking findings
+    supersedes the bot's own blocking reviews from earlier code, so they are
+    dismissed with a message naming the superseding review.
+
+    Only reviews by the account that posted ``posted`` (and only when that is a
+    bot), carrying PR-Piet's own review head marker (other workflows share the
+    github-actions[bot] login) and created before it (id < posted id) are
+    touched; a human reviewer's request is never dismissed. Only a block of the same tier is
+    superseded: the tier comes from the review body's pr-piet-review-tier marker
+    (every review posted by this version carries it), falling back to the
+    pr-piet-tier markers on the review's inline comments for older reviews; a
+    review with neither counts as tier 1 (the only tier that always ran, matching
+    threads_to_resolve). So a tier-1 review never clears a tier-2 block and a
+    tier-2 review clears only tier-2 blocks. Returns the number dismissed.
+    """
+    if not posted_by_bot(posted):
+        return 0
+    login = ((posted or {}).get("user") or {}).get("login") or ""
+    posted_id = (posted or {}).get("id")
+    if not login or not isinstance(posted_id, int):
+        return 0
+    candidates: list[dict] = []
+    page = 1
+    while True:
+        url = f"{API}/repos/{repo}/pulls/{pr_number}/reviews?per_page=100&page={page}"
+        reviews = _request("GET", url, token)
+        if not isinstance(reviews, list):
+            break
+        for rv in reviews:
+            if rv.get("state") != "CHANGES_REQUESTED":
+                continue
+            if ((rv.get("user") or {}).get("login") or "") != login:
+                continue
+            rid = rv.get("id")
+            if not isinstance(rid, int) or rid >= posted_id:
+                continue
+            if not _PR_PIET_REVIEW_MARKER.search(rv.get("body") or ""):
+                # Another workflow's review shares the github-actions[bot] login:
+                # only a PR-Piet review (head marker) may be superseded.
+                continue
+            candidates.append(rv)
+        if len(reviews) < 100:
+            break
+        page += 1
+    if not candidates:
+        return 0
+    # The inline pr-piet-tier markers are only a fallback for older reviews
+    # without the body tier marker: the PR's review comments are fetched only
+    # when a candidate needs them (comment-heavy PRs pay nothing otherwise).
+    # A failed comment fetch only skips the candidates that needed it; the
+    # body-tier candidates are dismissed regardless.
+    need_comments = [
+        rv for rv in candidates if review_body_tier(rv.get("body") or "") is None
+    ]
+    tiers_by_review: dict[int, set[int]] = {}
+    comments_ok = True
+    if need_comments:
+        try:
+            page = 1
+            while True:
+                url = (f"{API}/repos/{repo}/pulls/{pr_number}/comments"
+                       f"?per_page=100&page={page}")
+                review_comments = _request("GET", url, token)
+                if not isinstance(review_comments, list):
+                    raise RuntimeError("review-comments antwoord is geen lijst")
+                for comment in review_comments:
+                    rid = comment.get("pull_request_review_id")
+                    match = _THREAD_TIER.search(comment.get("body") or "")
+                    if isinstance(rid, int) and match:
+                        tiers_by_review.setdefault(rid, set()).add(int(match.group(1)))
+                if len(review_comments) < 100:
+                    break
+                page += 1
+        except Exception as exc:  # noqa: BLE001 - only the tier-less candidates suffer
+            comments_ok = False
+            print("::warning::review-comments niet leesbaar; kandidaten zonder "
+                  f"body-tier worden overgeslagen ({exc})", file=sys.stderr)
+    stale: list[dict] = []
+    for rv in candidates:
+        rid = rv.get("id")
+        body_tier = review_body_tier(rv.get("body") or "")
+        if body_tier is not None:
+            tiers = {body_tier}
+        else:
+            if not comments_ok:
+                continue  # tier unknown: skip only this candidate, not the rest
+            tiers = tiers_by_review.get(rid) or set()
+        if tiers and tiers != {self_tier}:
+            continue  # another tier's finding set is not ours to supersede
+        if not tiers and self_tier != 1:
+            continue  # unmarked (older) reviews count as tier 1
+        stale.append(rv)
+    dismissed = 0
+    for rv in stale:
+        rid = rv.get("id")
+        message = (
+            f"Superseded by PR-Piet review {posted_id} on "
+            f"{(reviewed_sha or '')[:8]} with no blocking findings."
+        )
+        try:
+            _request(
+                "PUT",
+                f"{API}/repos/{repo}/pulls/{pr_number}/reviews/{rid}/dismissals",
+                token,
+                {"message": message, "event": "DISMISS"},
+            )
+            dismissed += 1
+        except Exception as exc:  # noqa: BLE001 - a failed dismissal never fails the review
+            print(
+                f"::warning::kon oude CHANGES_REQUESTED review {rid} niet dismissen: {exc}",
+                file=sys.stderr,
+            )
+    return dismissed
+
+
+def maybe_dismiss_blocks_for_review(
+    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str, event: str,
+    *, body: str = "", had_fresh_body: bool = False, incremental_flag: bool = False,
+    keep_threads: bool = False, state_ok: bool = False, self_tier: int = 1,
+) -> int:
+    """Gate and run the stale-block dismissal after a successful review POST.
+
+    Module-level (was the inner closure inside main) so the wiring is testable:
+    the incremental flag, the event and self_tier are forwarded here.
+    """
+    incremental = review_is_incremental(
+        body or "", had_fresh_body, flag=incremental_flag
+    )
+    if not dismissal_allowed(
+        keep_threads=keep_threads, state_ok=state_ok,
+        review_is_incremental=incremental,
+    ):
+        print("(stale CHANGES_REQUESTED niet gedismissed: "
+              f"keep_threads={keep_threads} state_ok={state_ok} "
+              f"incremental={incremental})", file=sys.stderr)
+        return 0
+    return maybe_dismiss_stale_blocks(
+        repo, pr_number, token, posted, reviewed_sha, event, self_tier=self_tier
+    )
+
+
+def maybe_dismiss_stale_blocks(
+    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str, event: str,
+    self_tier: int = 1,
+) -> int:
+    """Entry point after a successful review POST: dismiss superseded own blocks.
+
+    Runs only for a review with no blocking findings (event != REQUEST_CHANGES;
+    a REQUEST_CHANGES review blocks on its own) and only when the head did not
+    move during the run (the review then belongs to an older commit and must not
+    clear a block another run may have placed on newer code). Never fatal.
+    """
+    if event == "REQUEST_CHANGES":
+        return 0
+    try:
+        current_sha = get_pr_head_sha(repo, pr_number, token)
+        if head_moved(reviewed_sha, current_sha):
+            print("(stale CHANGES_REQUESTED niet gedismissed: head verschoof van "
+                  f"{(reviewed_sha or '?')[:8]} naar {(current_sha or '?')[:8]})",
+                  file=sys.stderr)
+            return 0
+        dismissed = dismiss_stale_changes_requested(
+            repo, pr_number, token, posted, reviewed_sha or "", self_tier=self_tier
+        )
+        if dismissed:
+            print(f"(stale CHANGES_REQUESTED reviews gedismissed: {dismissed})",
+                  file=sys.stderr)
+        return dismissed
+    except Exception as exc:  # noqa: BLE001 - never fatal
+        print(f"::warning::stale CHANGES_REQUESTED dismissen mislukt: {exc}",
+              file=sys.stderr)
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -2034,9 +2285,11 @@ def main() -> int:
             dedupe_window_minutes=args.dedupe_window_minutes,
         )
 
-    # 4d. Marker in de review-body zodat latere runs de review herkennen.
-    if body and commit_sha:
-        body = body.rstrip() + "\n\n" + _review_marker(commit_sha)
+    # 4d. Markers in de review-body zodat latere runs de review herkennen en de
+    # tier kunnen toerekenen: de tier staat in de body zelf (niet alleen op de
+    # inline comments), want een review zonder inline comments heeft anders geen
+    # tier en een tier-1 review zou een tier-2-blokkade verkeerd toekennen.
+    body = append_review_markers(body, commit_sha, comment_tier)
 
     # 4e. Finding-state meesturen zodat de VOLGENDE run de eerdere bevindingen
     # kent (de fork rendert ze in de prompt). Alleen bij een verse review-JSON:
@@ -2123,6 +2376,25 @@ def main() -> int:
             repo, args.pr_number, token, state, login,
             self_tier=comment_tier, run_started_at=args.since,
             plan_out=args.resolve_plan_out, reviewed_sha=commit_sha,
+        )
+
+    def _dismiss_stale_blocks(posted: dict) -> None:
+        """Dismiss earlier own CHANGES_REQUESTED reviews superseded by this one.
+
+        Gated like thread cleanup (`dismissal_allowed`: a full, fresh review;
+        incremental/delta-only runs, a fallback body and --keep-threads skip).
+        Which blocks it supersedes is decided by the tier filter in
+        dismiss_stale_changes_requested(): its own tier only (from the review
+        body's pr-piet-review-tier marker, falling back to the inline-comment
+        pr-piet-tier markers; unmarked old reviews count as tier 1), so a tier-1
+        review never clears a tier-2 block and a tier-2 review clears only
+        tier-2 blocks. Never fatal.
+        """
+        maybe_dismiss_blocks_for_review(
+            repo, args.pr_number, token, posted, commit_sha or "", event,
+            body=body or "", had_fresh_body=had_fresh_body,
+            incremental_flag=args.incremental, keep_threads=args.keep_threads,
+            state_ok=state_ok, self_tier=comment_tier,
         )
 
     # 4f. Review lock (docs/design-review-lock.md): acquired once, before the
@@ -2218,6 +2490,7 @@ def main() -> int:
                     print(result.get("html_url", "(geen url)"))
                     print("(APPROVE geweigerd; als COMMENT gepost)", file=sys.stderr)
                     _cleanup_threads(result)
+                    _dismiss_stale_blocks(result)
                     return 0
                 except RuntimeError as exc_approve:  # noqa: BLE001
                     print(f"terugval op COMMENT mislukte ook: {exc_approve}", file=sys.stderr)
@@ -2233,6 +2506,7 @@ def main() -> int:
                     print(result.get("html_url", "(geen url)"))
                     print("(inline comments overgeslagen: locaties niet in diff)", file=sys.stderr)
                     _cleanup_threads(result)
+                    _dismiss_stale_blocks(result)
                     return 0
                 except RuntimeError as exc2:  # noqa: BLE001
                     print(f"review zonder comments mislukt ook: {exc2}", file=sys.stderr)
@@ -2240,6 +2514,7 @@ def main() -> int:
 
         print(result.get("html_url", "(geen url in response)"))
         _cleanup_threads(result)
+        _dismiss_stale_blocks(result)
         return 0
     finally:
         if lock_id is not None:

@@ -113,6 +113,29 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
    that merges deliberately. Keep PR-Agent's own `auto_approve()` /
    `enable_auto_approve` disabled and `commitable_code_suggestions = false`.
    Human-gated areas retain their explicit approval requirements.
+   **Superseding the bot's own stale block (2026-12-27).** GitHub keeps an
+   `CHANGES_REQUESTED` review blocking a pull request whatever later `COMMENT`
+   reviews say, and the rulesets here do not dismiss reviews on push: a PR whose
+   later reviews carry only non-blocking findings (COMMENT, never APPROVE) could
+   stay `CHANGES_REQUESTED`/`BLOCKED` forever (oelala #292: five
+   non-blocking-only reviews on the current head, an older block still set).
+   After posting a review on the current head with no blocking findings (event
+   `COMMENT` or `APPROVE`), `scripts/submit_review.py` now dismisses the bot's
+   own earlier `CHANGES_REQUESTED` reviews (same bot account as the new review,
+   id older than the new review, message names the superseding review, via
+   `PUT .../reviews/{id}/dismissals`). Only a full, fresh review supersedes a
+   block (`dismissal_allowed` mirrors `cleanup_allowed`): an incremental/
+   delta-only run, a fallback body (`state_ok` false) or `--keep-threads` skips
+   the dismissal, and only blocks of the SAME tier are dismissed: the tier is
+   the standalone, last `<!-- pr-piet-review-tier:N -->` line of the review body
+   (a finding quoting the marker inline does not count), falling back to the
+   `pr-piet-tier` markers on the review's inline comments for older reviews;
+   unmarked old reviews = tier 1. Only a review carrying PR-Piet's own
+   `<!-- pr-piet-review:v1 head=<sha> -->` marker can be superseded at all
+   (another workflow shares the `github-actions[bot]` login). So a tier-2 second
+   opinion supersedes only tier-2 blocks and a tier-1 review never clears a
+   tier-2 block. A `REQUEST_CHANGES` verdict or a moved head skips it too; human
+   reviews are never touched.
 9. **PR-Piet draagt geen productcode bij aan doel-repos** (gecorrigeerd
    2026-11-07; de oude tekst verbood élke commit in doel-repos en sprak
    daarmee de eigen Phase-3-status tegen, waarin de caller in 49/49 repo's is

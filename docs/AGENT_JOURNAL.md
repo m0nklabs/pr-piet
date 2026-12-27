@@ -1106,3 +1106,52 @@
   1..`additions` toegevoegd; een patchless `modified` bestand blijft geskipt
   (geen toegevoegd/context-onderscheid zonder patch). Tests:
   `tests/test_added_lines_patchless.py`.
+
+## 2026-12-27 — Oude CHANGES_REQUESTED-reviews dismissen bij een niet-blokkerende review
+
+- Aanleiding: Sluitpost/operator op m0nklabs/oelala #292 (head 85394c40): vijf
+  opeenvolgende PR-Piet-reviews op die head met 0 blocking en 1-3 non-blocking
+  findings (event COMMENT), alle threads beantwoord/geresolved, checks groen —
+  maar reviewDecision bleef CHANGES_REQUESTED en mergeStateStatus BLOCKED door
+  eerdere CHANGES_REQUESTED-reviews op oudere commits (laatste 6516008309 op
+  21e23207). Gemeten: GitHub laat een ongedismiste CHANGES_REQUESTED-review
+  blokkeren, ook na latere COMMENT-reviews; de oelala-ruleset "main gate"
+  dismisset niet op push (dismiss_stale_reviews_on_push=false,
+  required_approving_review_count=0).
+- De 2026-11-29-optie A (APPROVE bij nul findings) sloot alleen het gat voor
+  een volledig schone review; een review die non-blocking findings blijft
+  vinden, komt nooit aan APPROVE en daarmee nooit los van de oude blokkade.
+- Fix: `dismiss_stale_changes_requested` + `maybe_dismiss_stale_blocks` +
+  `dismissal_allowed` in `scripts/submit_review.py`: na een geposte review met
+  event != REQUEST_CHANGES en ongewijzigde head worden eigen (zelfde
+  bot-account, id < nieuwe review-id) CHANGES_REQUESTED-reviews gedismist via
+  PUT /pulls/{n}/reviews/{id}/dismissals met "Superseded by PR-Piet review
+  <id> on <head>: no blocking findings". Gate (review-bevindingen op pr-piet#34):
+  alleen een volledige, verse review mag een blokkade superseden —
+  incrementeel (delta-only), fallback-body (state_ok false) en --keep-threads
+  slaan de dismiss over; per review wordt de tier uit de
+  `<!-- pr-piet-review-tier:N -->`-marker in de review-body gehaald (valt terug
+  op de `pr-piet-tier`-marker op de inline comments voor oudere reviews;
+  ongemarkeerd = tier 1) en alleen blokkades van dezelfde tier tellen — een
+  tier-2 second opinion supersedt alleen tier-2 blokkades (hij kan zelf
+  REQUEST_CHANGES posten, bv. via /review2), een tier-1 review raakt een
+  tier-2 blokkade nooit aan. De review-body-marker bestaat omdat een tier-2
+  review zonder inline comments (alle locaties onresolvable of de fallback-POST)
+  anders geen tier had en als tier 1 gedismist zou worden (review 6521662978 op
+  pr-piet#34). Uit review 6521782118 op #34: de tier-marker telt alleen als
+  standalone regel (laatste wint; een finding die de literal quote telt niet),
+  en alleen reviews met PR-Piets eigen `<!-- pr-piet-review:v1 head=<sha> -->`-
+  marker mogen ooit gedismist worden (een andere workflow deelt de
+  github-actions[bot]-login); de marker-append is een helper
+  (`append_review_markers`) met eigen tests. Review 6521866459 op #34: de
+  review-comments-fetch draait alleen nog als een kandidaat geen body-tier
+  heeft (comment-zware PR's betalen niets als alle kandidaten hun tier in de
+  body dragen), en de gate+aanroep is een module-level helper
+  (`maybe_dismiss_blocks_for_review`) met een forwarding-test voor event,
+  self_tier en de incremental-vlag. Review 6521924273 op #34: faalt de
+  review-comments-fetch, dan worden alleen de kandidaten zonder body-tier
+  overgeslagen — body-tier-kandidaten worden alsnog gedismist. Nooit fataal,
+  nooit een humane review, geen dismiss bij REQUEST_CHANGES of verschoven
+  head. Tests: tests/test_dismiss_stale_blocks.py.
+- Zie de eerdere "overwogen, nog niet gebouwd"-notitie van 2026-12-24 (/recheck
+  met dismissal); dit is de mechanische variant zonder adjudicator.
