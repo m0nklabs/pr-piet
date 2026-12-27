@@ -504,6 +504,20 @@ def _review_marker(commit_sha: str) -> str:
     return f"<!-- pr-piet-review:v1 head={commit_sha} -->"
 
 
+_REVIEW_TIER = re.compile(r"<!--\s*pr-piet-review-tier:(?P<tier>[12])\s*-->")
+
+
+def _review_tier_marker(tier: int) -> str:
+    """Tier of this review, in the review body itself.
+
+    Inline comments carry the pr-piet-tier marker, but a review with zero inline
+    comments (all locations unresolvable, or the fallback POST) would otherwise
+    have no tier at all and a tier-1 review would misattribute a tier-2 block as
+    tier 1 and dismiss it (finding on pr-piet#34, review 6521662978).
+    """
+    return f"<!-- pr-piet-review-tier:{int(tier)} -->"
+
+
 def _review_on_head(rv: dict, commit_sha: str) -> bool:
     """Whether this formal review belongs to this head.
 
@@ -561,9 +575,11 @@ def dismiss_stale_changes_requested(
     Only reviews by the account that posted ``posted`` (and only when that is a
     bot) are touched, and only ones created before it (id < posted id); a human
     reviewer's request is never dismissed. Only a block of the same tier is
-    superseded: the tier comes from the pr-piet-tier marker on the review's
-    inline comments (unmarked = tier 1, the only tier that always ran, matching
-    threads_to_resolve), so a tier-1 review never clears a tier-2 block and a
+    superseded: the tier comes from the review body's pr-piet-review-tier marker
+    (every review posted by this version carries it), falling back to the
+    pr-piet-tier markers on the review's inline comments for older reviews; a
+    review with neither counts as tier 1 (the only tier that always ran, matching
+    threads_to_resolve). So a tier-1 review never clears a tier-2 block and a
     tier-2 review clears only tier-2 blocks. Returns the number dismissed.
     """
     if not posted_by_bot(posted):
@@ -605,11 +621,15 @@ def dismiss_stale_changes_requested(
             rid = rv.get("id")
             if not isinstance(rid, int) or rid >= posted_id:
                 continue
-            tiers = tiers_by_review.get(rid) or set()
+            body_tier = _REVIEW_TIER.search(rv.get("body") or "")
+            if body_tier:
+                tiers = {int(body_tier.group("tier"))}
+            else:
+                tiers = tiers_by_review.get(rid) or set()
             if tiers and tiers != {self_tier}:
                 continue  # another tier's finding set is not ours to supersede
             if not tiers and self_tier != 1:
-                continue  # unmarked reviews count as tier 1
+                continue  # unmarked (older) reviews count as tier 1
             stale.append(rv)
         if len(reviews) < 100:
             break
@@ -2184,6 +2204,11 @@ def main() -> int:
     # 4d. Marker in de review-body zodat latere runs de review herkennen.
     if body and commit_sha:
         body = body.rstrip() + "\n\n" + _review_marker(commit_sha)
+    # De tier staat in de review-body zelf (niet alleen op de inline comments):
+    # een review zonder inline comments heeft anders geen tier en een tier-1
+    # review zou een tier-2-blokkade verkeerd toerekenen en dismissen.
+    if body:
+        body = body.rstrip() + "\n\n" + _review_tier_marker(comment_tier)
 
     # 4e. Finding-state meesturen zodat de VOLGENDE run de eerdere bevindingen
     # kent (de fork rendert ze in de prompt). Alleen bij een verse review-JSON:
@@ -2275,9 +2300,14 @@ def main() -> int:
     def _dismiss_stale_blocks(posted: dict) -> None:
         """Dismiss earlier own CHANGES_REQUESTED reviews superseded by this one.
 
-        Gated like thread cleanup: only a full, fresh, primary (tier-1) review
-        supersedes a block; an incremental (delta-only) run or a tier-2 second
-        opinion covers a different finding set. Never fatal.
+        Gated like thread cleanup (`dismissal_allowed`: a full, fresh review;
+        incremental/delta-only runs, a fallback body and --keep-threads skip).
+        Which blocks it supersedes is decided by the tier filter in
+        dismiss_stale_changes_requested(): its own tier only (from the review
+        body's pr-piet-review-tier marker, falling back to the inline-comment
+        pr-piet-tier markers; unmarked old reviews count as tier 1), so a tier-1
+        review never clears a tier-2 block and a tier-2 review clears only
+        tier-2 blocks. Never fatal.
         """
         incremental = review_is_incremental(
             body or "", had_fresh_body, flag=args.incremental

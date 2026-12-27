@@ -127,10 +127,12 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
    block (`dismissal_allowed` mirrors `cleanup_allowed`): an incremental/
    delta-only run, a fallback body (`state_ok` false) or `--keep-threads` skips
    the dismissal, and only blocks of the SAME tier are dismissed (tier from the
-   `pr-piet-tier` marker on the review's inline comments; unmarked = tier 1):
-   a tier-2 second opinion supersedes only tier-2 blocks, a tier-1 review never
-   clears a tier-2 block. A `REQUEST_CHANGES` verdict or a moved head skips it
-   too; human reviews are never touched.
+   `<!-- pr-piet-review-tier:N -->` marker in every review body, falling back to
+   the `pr-piet-tier` markers on the review's inline comments for older reviews;
+   unmarked old reviews = tier 1): a tier-2 second opinion supersedes only
+   tier-2 blocks, a tier-1 review never clears a tier-2 block. A
+   `REQUEST_CHANGES` verdict or a moved head skips it too; human reviews are
+   never touched.
 9. **PR-Piet draagt geen productcode bij aan doel-repos** (gecorrigeerd
    2026-11-07; de oude tekst verbood élke commit in doel-repos en sprak
    daarmee de eigen Phase-3-status tegen, waarin de caller in 49/49 repo's is

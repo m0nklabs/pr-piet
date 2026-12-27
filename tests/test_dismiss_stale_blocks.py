@@ -160,3 +160,56 @@ def test_non_blocking_review_dismisses_through_the_orchestrator():
     with mock.patch.object(sr, "_request", side_effect=_fake_request(calls)):
         dismissed = sr.maybe_dismiss_stale_blocks("o/r", "292", "t", POSTED, HEAD, "COMMENT")
     assert dismissed == 3
+
+
+def test_review_body_tier_marker_outranks_missing_inline_comments():
+    """A tier-2 review with zero inline comments keeps its tier (pr-piet#34 review 2).
+
+    The tier used to come only from the pr-piet-tier markers on inline comments;
+    a tier-2 REQUEST_CHANGES whose locations were all unresolvable had no markers
+    and was misattributed as tier 1, so a tier-1 review dismissed it.
+    """
+    reviews = [
+        {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT,
+         "body": "## PR-Piet review — changes requested\n\n<!-- pr-piet-review-tier:2 -->"},
+        {"id": 110, "state": "CHANGES_REQUESTED", "user": BOT,
+         "body": "## PR-Piet review — changes requested\n\n<!-- pr-piet-review-tier:1 -->"},
+        POSTED,
+    ]
+
+    def fake(method, url, token, payload=None):
+        if method == "GET":
+            if "/reviews" in url:
+                return reviews
+            if "/comments" in url:
+                return []  # neither review has any inline comment
+        return {}
+
+    calls = []
+
+    def recording(method, url, token, payload=None):
+        calls.append((method, url))
+        return fake(method, url, token, payload)
+
+    with mock.patch.object(sr, "_request", side_effect=recording):
+        dismissed_t1 = sr.dismiss_stale_changes_requested("o/r", "292", "t", POSTED, HEAD)
+    puts_t1 = [u for m, u in calls if m == "PUT"]
+    assert dismissed_t1 == 1
+    assert len(puts_t1) == 1 and "/reviews/110/dismissals" in puts_t1[0]
+
+    calls.clear()
+    with mock.patch.object(sr, "_request", side_effect=recording):
+        dismissed_t2 = sr.dismiss_stale_changes_requested(
+            "o/r", "292", "t", POSTED, HEAD, self_tier=2
+        )
+    puts_t2 = [u for m, u in calls if m == "PUT"]
+    assert dismissed_t2 == 1
+    assert len(puts_t2) == 1 and "/reviews/100/dismissals" in puts_t2[0]
+
+
+def test_marker_helpers_round_trip():
+    marker = sr._review_tier_marker(2)
+    match = sr._REVIEW_TIER.search("body\n\n" + marker)
+    assert match and match.group("tier") == "2"
+    assert sr._REVIEW_TIER.search(sr._review_tier_marker(1)).group("tier") == "1"
+    assert sr._REVIEW_TIER.search("no marker here") is None
