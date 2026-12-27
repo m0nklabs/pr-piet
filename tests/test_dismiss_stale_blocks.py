@@ -134,6 +134,9 @@ def test_failed_dismissal_is_not_fatal():
 
     with mock.patch.object(sr, "_request", side_effect=fake):
         assert sr.dismiss_stale_changes_requested("o/r", "292", "t", POSTED, HEAD) == 0
+    puts = [u for m, u, _ in calls if m == "PUT"]
+    # the three stale tier-1 blocks were actually attempted, and each failed
+    assert len(puts) == 3, puts
 
 
 def test_dismissal_gate_mirrors_the_thread_cleanup_gate():
@@ -153,6 +156,13 @@ def test_blocking_review_dismisses_nothing():
             "o/r", "292", "t", POSTED, HEAD, "REQUEST_CHANGES"
         ) == 0
     req.assert_not_called()
+
+
+def test_empty_head_fails_closed():
+    """An unknown head on either side counts as moved: no dismissal."""
+    assert sr.head_moved("", HEAD) is True
+    assert sr.head_moved(HEAD, "") is True
+    assert sr.head_moved(HEAD, HEAD) is False
 
 
 def test_moved_head_dismisses_nothing():
