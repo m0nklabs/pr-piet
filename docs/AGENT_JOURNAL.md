@@ -1148,8 +1148,10 @@
   heeft (comment-zware PR's betalen niets als alle kandidaten hun tier in de
   body dragen), en de gate+aanroep is een module-level helper
   (`maybe_dismiss_blocks_for_review`) met een forwarding-test voor event,
-  self_tier en de incremental-vlag. Nooit fataal, nooit een humane review, geen
-  dismiss bij REQUEST_CHANGES of verschoven head. Tests:
-  tests/test_dismiss_stale_blocks.py.
+  self_tier en de incremental-vlag. Review 6521924273 op #34: faalt de
+  review-comments-fetch, dan worden alleen de kandidaten zonder body-tier
+  overgeslagen — body-tier-kandidaten worden alsnog gedismist. Nooit fataal,
+  nooit een humane review, geen dismiss bij REQUEST_CHANGES of verschoven
+  head. Tests: tests/test_dismiss_stale_blocks.py.
 - Zie de eerdere "overwogen, nog niet gebouwd"-notitie van 2026-12-24 (/recheck
   met dismissal); dit is de mechanische variant zonder adjudicator.

@@ -322,3 +322,54 @@ def test_review_body_tier_survives_the_findings_state_marker():
     body = sr.append_review_markers("## PR-Piet review\n", HEAD, 2)
     body = body.rstrip() + "\n\n" + '<!-- pr-piet-findings:v1 {"findings":[]} -->'
     assert sr.review_body_tier(body) == 2
+
+
+def test_failed_comment_fetch_still_dismisses_body_tier_candidates():
+    """A comments error skips only the tier-less candidates, not the known ones."""
+    reviews = [
+        {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT,
+         "body": REVIEW_MARK + "\n\n<!-- pr-piet-review-tier:1 -->"},
+        {"id": 130, "state": "CHANGES_REQUESTED", "user": BOT, "body": REVIEW_MARK},
+        POSTED,
+    ]
+    calls = []
+
+    def fake(method, url, token, payload=None):
+        calls.append((method, url))
+        if method == "GET":
+            if "/reviews" in url:
+                return reviews
+            if "/comments" in url:
+                raise RuntimeError("GitHub API 502 on comments: bad gateway")
+        return {}
+
+    with mock.patch.object(sr, "_request", side_effect=fake):
+        dismissed = sr.dismiss_stale_changes_requested("o/r", "292", "t", POSTED, HEAD)
+    puts = [u for m, u in calls if m == "PUT"]
+    assert dismissed == 1
+    assert len(puts) == 1 and "/reviews/100/dismissals" in puts[0]
+
+
+def test_non_list_comment_response_still_dismisses_body_tier_candidates():
+    reviews = [
+        {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT,
+         "body": REVIEW_MARK + "\n\n<!-- pr-piet-review-tier:1 -->"},
+        {"id": 130, "state": "CHANGES_REQUESTED", "user": BOT, "body": REVIEW_MARK},
+        POSTED,
+    ]
+    calls = []
+
+    def fake(method, url, token, payload=None):
+        calls.append((method, url))
+        if method == "GET":
+            if "/reviews" in url:
+                return reviews
+            if "/comments" in url:
+                return {"message": "unexpected"}  # not a list
+        return {}
+
+    with mock.patch.object(sr, "_request", side_effect=fake):
+        dismissed = sr.dismiss_stale_changes_requested("o/r", "292", "t", POSTED, HEAD)
+    puts = [u for m, u in calls if m == "PUT"]
+    assert dismissed == 1
+    assert len(puts) == 1 and "/reviews/100/dismissals" in puts[0]

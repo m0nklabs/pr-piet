@@ -649,27 +649,34 @@ def dismiss_stale_changes_requested(
     # The inline pr-piet-tier markers are only a fallback for older reviews
     # without the body tier marker: the PR's review comments are fetched only
     # when a candidate needs them (comment-heavy PRs pay nothing otherwise).
+    # A failed comment fetch only skips the candidates that needed it; the
+    # body-tier candidates are dismissed regardless.
     need_comments = [
         rv for rv in candidates if review_body_tier(rv.get("body") or "") is None
     ]
     tiers_by_review: dict[int, set[int]] = {}
+    comments_ok = True
     if need_comments:
-        page = 1
-        while True:
-            url = f"{API}/repos/{repo}/pulls/{pr_number}/comments?per_page=100&page={page}"
-            review_comments = _request("GET", url, token)
-            if not isinstance(review_comments, list):
-                print("::warning::stale CHANGES_REQUESTED niet gedismissed: "
-                      "review-comments niet leesbaar", file=sys.stderr)
-                return 0
-            for comment in review_comments:
-                rid = comment.get("pull_request_review_id")
-                match = _THREAD_TIER.search(comment.get("body") or "")
-                if isinstance(rid, int) and match:
-                    tiers_by_review.setdefault(rid, set()).add(int(match.group(1)))
-            if len(review_comments) < 100:
-                break
-            page += 1
+        try:
+            page = 1
+            while True:
+                url = (f"{API}/repos/{repo}/pulls/{pr_number}/comments"
+                       f"?per_page=100&page={page}")
+                review_comments = _request("GET", url, token)
+                if not isinstance(review_comments, list):
+                    raise RuntimeError("review-comments antwoord is geen lijst")
+                for comment in review_comments:
+                    rid = comment.get("pull_request_review_id")
+                    match = _THREAD_TIER.search(comment.get("body") or "")
+                    if isinstance(rid, int) and match:
+                        tiers_by_review.setdefault(rid, set()).add(int(match.group(1)))
+                if len(review_comments) < 100:
+                    break
+                page += 1
+        except Exception as exc:  # noqa: BLE001 - only the tier-less candidates suffer
+            comments_ok = False
+            print("::warning::review-comments niet leesbaar; kandidaten zonder "
+                  f"body-tier worden overgeslagen ({exc})", file=sys.stderr)
     stale: list[dict] = []
     for rv in candidates:
         rid = rv.get("id")
@@ -677,6 +684,8 @@ def dismiss_stale_changes_requested(
         if body_tier is not None:
             tiers = {body_tier}
         else:
+            if not comments_ok:
+                continue  # tier unknown: skip only this candidate, not the rest
             tiers = tiers_by_review.get(rid) or set()
         if tiers and tiers != {self_tier}:
             continue  # another tier's finding set is not ours to supersede
