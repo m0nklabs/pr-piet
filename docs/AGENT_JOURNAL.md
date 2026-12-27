@@ -1106,3 +1106,27 @@
   1..`additions` toegevoegd; een patchless `modified` bestand blijft geskipt
   (geen toegevoegd/context-onderscheid zonder patch). Tests:
   `tests/test_added_lines_patchless.py`.
+
+## 2026-12-27 — Oude CHANGES_REQUESTED-reviews dismissen bij een niet-blokkerende review
+
+- Aanleiding: Sluitpost/operator op m0nklabs/oelala #292 (head 85394c40): vijf
+  opeenvolgende PR-Piet-reviews op die head met 0 blocking en 1-3 non-blocking
+  findings (event COMMENT), alle threads beantwoord/geresolved, checks groen —
+  maar reviewDecision bleef CHANGES_REQUESTED en mergeStateStatus BLOCKED door
+  eerdere CHANGES_REQUESTED-reviews op oudere commits (laatste 6516008309 op
+  21e23207). Gemeten: GitHub laat een ongedismiste CHANGES_REQUESTED-review
+  blokkeren, ook na latere COMMENT-reviews; de oelala-ruleset "main gate"
+  dismisset niet op push (dismiss_stale_reviews_on_push=false,
+  required_approving_review_count=0).
+- De 2026-11-29-optie A (APPROVE bij nul findings) sloot alleen het gat voor
+  een volledig schone review; een review die non-blocking findings blijft
+  vinden, komt nooit aan APPROVE en daarmee nooit los van de oude blokkade.
+- Fix: `dismiss_stale_changes_requested` + `maybe_dismiss_stale_blocks` in
+  `scripts/submit_review.py`: na een geposte review met event != REQUEST_CHANGES
+  en ongewijzigde head worden eigen (zelfde bot-account, id < nieuwe review-id)
+  CHANGES_REQUESTED-reviews gedismist via PUT /pulls/{n}/reviews/{id}/dismissals
+  met "Superseded by PR-Piet review <id> on <head>: no blocking findings".
+  Nooit fataal, nooit een humane review, geen dismiss bij REQUEST_CHANGES of
+  verschoven head. Tests: tests/test_dismiss_stale_blocks.py.
+- Zie de eerdere "overwogen, nog niet gebouwd"-notitie van 2026-12-24 (/recheck
+  met dismissal); dit is de mechanische variant zonder adjudicator.

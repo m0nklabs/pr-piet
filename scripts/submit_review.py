@@ -523,6 +523,103 @@ def find_reviews_for_head(
     return found
 
 
+def dismiss_stale_changes_requested(
+    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str
+) -> int:
+    """Dismiss the bot's own earlier CHANGES_REQUESTED reviews superseded by this one.
+
+    GitHub keeps an undismissed CHANGES_REQUESTED review blocking a pull request
+    whatever later COMMENT reviews say, and the rulesets here do not dismiss
+    reviews on push (oelala #292, 2026-12-27: five non-blocking-only COMMENTED
+    reviews on the current head, an older CHANGES_REQUESTED still BLOCKED it).
+    A fresh PR-Piet review on the current head with no blocking findings
+    supersedes the bot's own blocking reviews from earlier code, so they are
+    dismissed with a message naming the superseding review.
+
+    Only reviews by the account that posted ``posted`` (and only when that is a
+    bot) are touched, and only ones created before it (id < posted id); a human
+    reviewer's request is never dismissed. Returns the number dismissed.
+    """
+    if not posted_by_bot(posted):
+        return 0
+    login = ((posted or {}).get("user") or {}).get("login") or ""
+    posted_id = (posted or {}).get("id")
+    if not login or not isinstance(posted_id, int):
+        return 0
+    stale: list[dict] = []
+    page = 1
+    while True:
+        url = f"{API}/repos/{repo}/pulls/{pr_number}/reviews?per_page=100&page={page}"
+        reviews = _request("GET", url, token)
+        if not isinstance(reviews, list):
+            break
+        for rv in reviews:
+            if rv.get("state") != "CHANGES_REQUESTED":
+                continue
+            if ((rv.get("user") or {}).get("login") or "") != login:
+                continue
+            rid = rv.get("id")
+            if not isinstance(rid, int) or rid >= posted_id:
+                continue
+            stale.append(rv)
+        if len(reviews) < 100:
+            break
+        page += 1
+    dismissed = 0
+    for rv in stale:
+        rid = rv.get("id")
+        message = (
+            f"Superseded by PR-Piet review {posted_id} on "
+            f"{(reviewed_sha or '')[:8]} with no blocking findings."
+        )
+        try:
+            _request(
+                "PUT",
+                f"{API}/repos/{repo}/pulls/{pr_number}/reviews/{rid}/dismissals",
+                token,
+                {"message": message, "event": "DISMISS"},
+            )
+            dismissed += 1
+        except Exception as exc:  # noqa: BLE001 - a failed dismissal never fails the review
+            print(
+                f"::warning::kon oude CHANGES_REQUESTED review {rid} niet dismissen: {exc}",
+                file=sys.stderr,
+            )
+    return dismissed
+
+
+def maybe_dismiss_stale_blocks(
+    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str, event: str
+) -> int:
+    """Entry point after a successful review POST: dismiss superseded own blocks.
+
+    Runs only for a review with no blocking findings (event != REQUEST_CHANGES;
+    a REQUEST_CHANGES review blocks on its own) and only when the head did not
+    move during the run (the review then belongs to an older commit and must not
+    clear a block another run may have placed on newer code). Never fatal.
+    """
+    if event == "REQUEST_CHANGES":
+        return 0
+    try:
+        current_sha = get_pr_head_sha(repo, pr_number, token)
+        if head_moved(reviewed_sha, current_sha):
+            print("(stale CHANGES_REQUESTED niet gedismissed: head verschoof van "
+                  f"{(reviewed_sha or '?')[:8]} naar {(current_sha or '?')[:8]})",
+                  file=sys.stderr)
+            return 0
+        dismissed = dismiss_stale_changes_requested(
+            repo, pr_number, token, posted, reviewed_sha or ""
+        )
+        if dismissed:
+            print(f"(stale CHANGES_REQUESTED reviews gedismissed: {dismissed})",
+                  file=sys.stderr)
+        return dismissed
+    except Exception as exc:  # noqa: BLE001 - never fatal
+        print(f"::warning::stale CHANGES_REQUESTED dismissen mislukt: {exc}",
+              file=sys.stderr)
+        return 0
+
+
 # ---------------------------------------------------------------------------
 # Finding state: eerdere bevindingen teruggeven aan de volgende run.
 #
@@ -2125,6 +2222,12 @@ def main() -> int:
             plan_out=args.resolve_plan_out, reviewed_sha=commit_sha,
         )
 
+    def _dismiss_stale_blocks(posted: dict) -> None:
+        """Dismiss earlier own CHANGES_REQUESTED reviews superseded by this one."""
+        maybe_dismiss_stale_blocks(
+            repo, args.pr_number, token, posted, commit_sha or "", event
+        )
+
     # 4f. Review lock (docs/design-review-lock.md): acquired once, before the
     # first POST, and released in the finally below — after the review and on
     # every exit path, including the two fallback POSTs of step 5.
@@ -2218,6 +2321,7 @@ def main() -> int:
                     print(result.get("html_url", "(geen url)"))
                     print("(APPROVE geweigerd; als COMMENT gepost)", file=sys.stderr)
                     _cleanup_threads(result)
+                    _dismiss_stale_blocks(result)
                     return 0
                 except RuntimeError as exc_approve:  # noqa: BLE001
                     print(f"terugval op COMMENT mislukte ook: {exc_approve}", file=sys.stderr)
@@ -2233,6 +2337,7 @@ def main() -> int:
                     print(result.get("html_url", "(geen url)"))
                     print("(inline comments overgeslagen: locaties niet in diff)", file=sys.stderr)
                     _cleanup_threads(result)
+                    _dismiss_stale_blocks(result)
                     return 0
                 except RuntimeError as exc2:  # noqa: BLE001
                     print(f"review zonder comments mislukt ook: {exc2}", file=sys.stderr)
@@ -2240,6 +2345,7 @@ def main() -> int:
 
         print(result.get("html_url", "(geen url in response)"))
         _cleanup_threads(result)
+        _dismiss_stale_blocks(result)
         return 0
     finally:
         if lock_id is not None:
