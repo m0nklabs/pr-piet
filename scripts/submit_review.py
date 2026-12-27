@@ -355,6 +355,27 @@ def cleanup_allowed(
     return True
 
 
+def dismissal_allowed(
+    *, second_opinion: bool, keep_threads: bool, state_ok: bool,
+    review_is_incremental: bool,
+) -> bool:
+    """May this review dismiss the bot's own earlier CHANGES_REQUESTED reviews?
+
+    Same exclusions as cleanup_allowed for threads, plus the second opinion:
+    - an INCREMENTAL (delta-only) review did not look at the rest of the diff;
+    - a SECOND OPINION has its own finding set and is not the primary gate;
+    - a fallback body (state_ok false) is not a fresh review;
+    - --keep-threads asks to leave the earlier state alone.
+    Only a full, fresh, primary (tier-1) review supersedes a block.
+    """
+    if second_opinion:
+        return False
+    return cleanup_allowed(
+        keep_threads=keep_threads, state_ok=state_ok,
+        review_is_incremental=review_is_incremental,
+    )
+
+
 def _fetch_open_threads(repo: str, pr_number: str, token: str) -> list[dict]:
     owner, _, name = repo.partition("/")
     data = _graphql(_OPEN_THREADS_QUERY, token,
@@ -524,7 +545,8 @@ def find_reviews_for_head(
 
 
 def dismiss_stale_changes_requested(
-    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str
+    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str,
+    self_tier: int = 1,
 ) -> int:
     """Dismiss the bot's own earlier CHANGES_REQUESTED reviews superseded by this one.
 
@@ -538,7 +560,11 @@ def dismiss_stale_changes_requested(
 
     Only reviews by the account that posted ``posted`` (and only when that is a
     bot) are touched, and only ones created before it (id < posted id); a human
-    reviewer's request is never dismissed. Returns the number dismissed.
+    reviewer's request is never dismissed. Only a block of the same tier is
+    superseded: the tier comes from the pr-piet-tier marker on the review's
+    inline comments (unmarked = tier 1, the only tier that always ran, matching
+    threads_to_resolve), so a tier-1 review never clears a tier-2 block and a
+    tier-2 review clears only tier-2 blocks. Returns the number dismissed.
     """
     if not posted_by_bot(posted):
         return 0
@@ -546,6 +572,24 @@ def dismiss_stale_changes_requested(
     posted_id = (posted or {}).get("id")
     if not login or not isinstance(posted_id, int):
         return 0
+    # Tier per review from the pr-piet-tier marker on its inline comments.
+    tiers_by_review: dict[int, set[int]] = {}
+    page = 1
+    while True:
+        url = f"{API}/repos/{repo}/pulls/{pr_number}/comments?per_page=100&page={page}"
+        review_comments = _request("GET", url, token)
+        if not isinstance(review_comments, list):
+            print("::warning::stale CHANGES_REQUESTED niet gedismissed: "
+                  "review-comments niet leesbaar", file=sys.stderr)
+            return 0
+        for comment in review_comments:
+            rid = comment.get("pull_request_review_id")
+            match = _THREAD_TIER.search(comment.get("body") or "")
+            if isinstance(rid, int) and match:
+                tiers_by_review.setdefault(rid, set()).add(int(match.group(1)))
+        if len(review_comments) < 100:
+            break
+        page += 1
     stale: list[dict] = []
     page = 1
     while True:
@@ -561,6 +605,11 @@ def dismiss_stale_changes_requested(
             rid = rv.get("id")
             if not isinstance(rid, int) or rid >= posted_id:
                 continue
+            tiers = tiers_by_review.get(rid) or set()
+            if tiers and tiers != {self_tier}:
+                continue  # another tier's finding set is not ours to supersede
+            if not tiers and self_tier != 1:
+                continue  # unmarked reviews count as tier 1
             stale.append(rv)
         if len(reviews) < 100:
             break
@@ -589,7 +638,8 @@ def dismiss_stale_changes_requested(
 
 
 def maybe_dismiss_stale_blocks(
-    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str, event: str
+    repo: str, pr_number: str, token: str, posted: dict, reviewed_sha: str, event: str,
+    self_tier: int = 1,
 ) -> int:
     """Entry point after a successful review POST: dismiss superseded own blocks.
 
@@ -608,7 +658,7 @@ def maybe_dismiss_stale_blocks(
                   file=sys.stderr)
             return 0
         dismissed = dismiss_stale_changes_requested(
-            repo, pr_number, token, posted, reviewed_sha or ""
+            repo, pr_number, token, posted, reviewed_sha or "", self_tier=self_tier
         )
         if dismissed:
             print(f"(stale CHANGES_REQUESTED reviews gedismissed: {dismissed})",
@@ -2223,9 +2273,29 @@ def main() -> int:
         )
 
     def _dismiss_stale_blocks(posted: dict) -> None:
-        """Dismiss earlier own CHANGES_REQUESTED reviews superseded by this one."""
+        """Dismiss earlier own CHANGES_REQUESTED reviews superseded by this one.
+
+        Gated like thread cleanup: only a full, fresh, primary (tier-1) review
+        supersedes a block; an incremental (delta-only) run or a tier-2 second
+        opinion covers a different finding set. Never fatal.
+        """
+        incremental = review_is_incremental(
+            body or "", had_fresh_body, flag=args.incremental
+        )
+        if not dismissal_allowed(
+            second_opinion=is_second_opinion(args.heading),
+            keep_threads=args.keep_threads,
+            state_ok=state_ok,
+            review_is_incremental=incremental,
+        ):
+            print("(stale CHANGES_REQUESTED niet gedismissed: "
+                  f"second_opinion={is_second_opinion(args.heading)} "
+                  f"keep_threads={args.keep_threads} state_ok={state_ok} "
+                  f"incremental={incremental})", file=sys.stderr)
+            return
         maybe_dismiss_stale_blocks(
-            repo, args.pr_number, token, posted, commit_sha or "", event
+            repo, args.pr_number, token, posted, commit_sha or "", event,
+            self_tier=comment_tier,
         )
 
     # 4f. Review lock (docs/design-review-lock.md): acquired once, before the

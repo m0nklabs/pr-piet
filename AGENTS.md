@@ -123,8 +123,13 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
    `COMMENT` or `APPROVE`), `scripts/submit_review.py` now dismisses the bot's
    own earlier `CHANGES_REQUESTED` reviews (same bot account as the new review,
    id older than the new review, message names the superseding review, via
-   `PUT .../reviews/{id}/dismissals`). A `REQUEST_CHANGES` verdict or a moved
-   head skips that; human reviews are never touched.
+   `PUT .../reviews/{id}/dismissals`). Only a full, fresh **primary (tier-1)**
+   review supersedes a block (`dismissal_allowed`, mirroring `cleanup_allowed`):
+   an incremental/delta-only run, a tier-2 second opinion, a fallback body
+   (`state_ok` false) or `--keep-threads` skips the dismissal, and only blocks
+   of the same tier are dismissed (tier from the `pr-piet-tier` marker on the
+   review's inline comments; unmarked = tier 1). A `REQUEST_CHANGES` verdict or
+   a moved head skips it too; human reviews are never touched.
 9. **PR-Piet draagt geen productcode bij aan doel-repos** (gecorrigeerd
    2026-11-07; de oude tekst verbood élke commit in doel-repos en sprak
    daarmee de eigen Phase-3-status tegen, waarin de caller in 49/49 repo's is

@@ -1121,11 +1121,17 @@
 - De 2026-11-29-optie A (APPROVE bij nul findings) sloot alleen het gat voor
   een volledig schone review; een review die non-blocking findings blijft
   vinden, komt nooit aan APPROVE en daarmee nooit los van de oude blokkade.
-- Fix: `dismiss_stale_changes_requested` + `maybe_dismiss_stale_blocks` in
-  `scripts/submit_review.py`: na een geposte review met event != REQUEST_CHANGES
-  en ongewijzigde head worden eigen (zelfde bot-account, id < nieuwe review-id)
-  CHANGES_REQUESTED-reviews gedismist via PUT /pulls/{n}/reviews/{id}/dismissals
-  met "Superseded by PR-Piet review <id> on <head>: no blocking findings".
+- Fix: `dismiss_stale_changes_requested` + `maybe_dismiss_stale_blocks` +
+  `dismissal_allowed` in `scripts/submit_review.py`: na een geposte review met
+  event != REQUEST_CHANGES en ongewijzigde head worden eigen (zelfde
+  bot-account, id < nieuwe review-id) CHANGES_REQUESTED-reviews gedismist via
+  PUT /pulls/{n}/reviews/{id}/dismissals met "Superseded by PR-Piet review
+  <id> on <head>: no blocking findings". Gate (review-bevinding op pr-piet#34,
+  [verified-bug]): alleen een volledige, verse, primaire (tier-1) review mag
+  een blokkade superseden — incrementeel (delta-only), second opinion (tier 2),
+  fallback-body (state_ok false) en --keep-threads slaan de dismiss over; per
+  review wordt de tier uit de `pr-piet-tier`-marker op de inline comments
+  gehaald (ongemarkeerd = tier 1) en alleen blokkades van dezelfde tier tellen.
   Nooit fataal, nooit een humane review, geen dismiss bij REQUEST_CHANGES of
   verschoven head. Tests: tests/test_dismiss_stale_blocks.py.
 - Zie de eerdere "overwogen, nog niet gebouwd"-notitie van 2026-12-24 (/recheck

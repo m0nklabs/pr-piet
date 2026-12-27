@@ -7,8 +7,12 @@ non-blocking-only COMMENTED reviews on the current head, while an older
 CHANGES_REQUESTED still pinned reviewDecision to CHANGES_REQUESTED and
 mergeStateStatus to BLOCKED. A fresh PR-Piet review on the current head with no
 blocking findings supersedes the bot's own earlier blocking reviews; they are
-dismissed with a message naming the superseding review. Human reviews and a
-review with blocking findings are out of scope.
+dismissed with a message naming the superseding review.
+
+Guards: only a full, fresh, primary (tier-1) review dismisses (dismissal_allowed
+mirrors cleanup_allowed: not incremental, not a second opinion, state_ok,
+not --keep-threads), only the bot's own reviews older than the new one, only
+blocks of its own tier, never a human review, and never when the head moved.
 """
 
 import sys
@@ -21,6 +25,7 @@ import submit_review as sr  # noqa: E402
 
 BOT = {"login": "github-actions[bot]", "type": "Bot"}
 HUMAN = {"login": "m0nk111", "type": "User"}
+HEAD = "85394c40f9a20583b573b62ae6dd8d45d934ddea"
 
 POSTED = {"id": 300, "state": "COMMENTED", "user": BOT}
 
@@ -29,9 +34,11 @@ def _reviews():
     return [
         {"id": 50, "state": "APPROVED", "user": BOT},
         {"id": 90, "state": "CHANGES_REQUESTED", "user": HUMAN},
-        {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT},
+        {"id": 100, "state": "CHANGES_REQUESTED", "user": BOT},   # tier 1 marker
+        {"id": 120, "state": "CHANGES_REQUESTED", "user": BOT},   # tier 2 marker
+        {"id": 130, "state": "CHANGES_REQUESTED", "user": BOT},   # no comments at all
         {"id": 200, "state": "COMMENTED", "user": BOT},
-        {"id": 250, "state": "CHANGES_REQUESTED", "user": BOT},
+        {"id": 250, "state": "CHANGES_REQUESTED", "user": BOT},   # tier 1 marker
         # newer than the posted review (another run between our POST and the
         # dismissal): must not be touched
         {"id": 350, "state": "CHANGES_REQUESTED", "user": BOT},
@@ -39,87 +46,118 @@ def _reviews():
     ]
 
 
-def test_only_older_same_bot_changes_requested_reviews_are_dismissed():
-    calls = []
+def _review_comments():
+    return [
+        {"pull_request_review_id": 100, "body": "x\n\n<!-- pr-piet-tier:1 -->"},
+        {"pull_request_review_id": 120, "body": "x\n\n<!-- pr-piet-tier:2 -->"},
+        {"pull_request_review_id": 250, "body": "y\n\n<!-- pr-piet-tier:1 -->"},
+        # 130 has no inline comments (its findings were unresolvable): unmarked
+        {"pull_request_review_id": 200, "body": "z\n\n<!-- pr-piet-tier:1 -->"},
+    ]
 
-    def fake_request(method, url, token, payload=None):
+
+def _fake_request(calls, head_sha=HEAD):
+    def fake(method, url, token, payload=None):
         calls.append((method, url, payload))
         if method == "GET":
-            return _reviews()
+            if "/pulls/" in url and url.rstrip("/").endswith("292"):
+                return {"head": {"sha": head_sha}}
+            if "/reviews" in url:
+                return _reviews()
+            if "/comments" in url:
+                return _review_comments()
+            return {}
         return {}
+    return fake
 
-    with mock.patch.object(sr, "_request", side_effect=fake_request):
-        dismissed = sr.dismiss_stale_changes_requested(
-            "o/r", "292", "t", POSTED, "85394c40f9a20583b573b62ae6dd8d45d934ddea"
-        )
 
-    assert dismissed == 2
+def test_only_older_same_bot_same_tier_reviews_are_dismissed():
+    calls = []
+    with mock.patch.object(sr, "_request", side_effect=_fake_request(calls)):
+        dismissed = sr.dismiss_stale_changes_requested("o/r", "292", "t", POSTED, HEAD)
+
+    # dismissed: 100 (tier 1), 130 (unmarked == tier 1), 250 (tier 1).
+    # skipped: 120 (tier-2 block), 90 (human), 200 (commented), 350 (newer
+    # than ours), 50 (approved).
+    assert dismissed == 3
     puts = [c for c in calls if c[0] == "PUT"]
-    assert len(puts) == 2
     urls = [u for _, u, _ in puts]
-    assert any(u.endswith("/reviews/100/dismissals") for u in urls)
-    assert any(u.endswith("/reviews/250/dismissals") for u in urls)
-    assert not any("/reviews/50/" in u or "/reviews/90/" in u or "/reviews/200/" in u
-                   or "/reviews/300/" in u or "/reviews/350/" in u for u in urls)
+    assert sorted(u.rsplit("/reviews/", 1)[1].split("/")[0] for u in urls) == ["100", "130", "250"]
+    assert not any("/reviews/120/" in u for u in urls)
     for _, _, payload in puts:
         assert payload["event"] == "DISMISS"
         assert "Superseded by PR-Piet review 300" in payload["message"]
         assert "85394c40" in payload["message"]
 
 
+def test_tier_two_review_only_dismisses_tier_two_blocks():
+    calls = []
+    with mock.patch.object(sr, "_request", side_effect=_fake_request(calls)):
+        dismissed = sr.dismiss_stale_changes_requested(
+            "o/r", "292", "t", POSTED, HEAD, self_tier=2
+        )
+    assert dismissed == 1
+    urls = [u for m, u, _ in calls if m == "PUT"]
+    assert len(urls) == 1 and "/reviews/120/dismissals" in urls[0]
+
+
 def test_human_pat_posted_review_dismisses_nothing():
     human_posted = {"id": 300, "state": "COMMENTED", "user": HUMAN}
     with mock.patch.object(sr, "_request") as req:
-        dismissed = sr.dismiss_stale_changes_requested(
-            "o/r", "292", "t", human_posted, "85394c40"
-        )
+        dismissed = sr.dismiss_stale_changes_requested("o/r", "292", "t", human_posted, HEAD)
     assert dismissed == 0
     req.assert_not_called()
 
 
 def test_failed_dismissal_is_not_fatal():
-    def fake_request(method, url, token, payload=None):
+    calls = []
+
+    def fake(method, url, token, payload=None):
+        calls.append((method, url, payload))
         if method == "GET":
-            return _reviews()
+            if "/reviews" in url:
+                return _reviews()
+            if "/comments" in url:
+                return _review_comments()
+            return {"head": {"sha": HEAD}}
         raise RuntimeError("GitHub API 403 on dismissals: forbidden")
 
-    with mock.patch.object(sr, "_request", side_effect=fake_request):
-        assert sr.dismiss_stale_changes_requested("o/r", "292", "t", POSTED, "85394c40") == 0
+    with mock.patch.object(sr, "_request", side_effect=fake):
+        assert sr.dismiss_stale_changes_requested("o/r", "292", "t", POSTED, HEAD) == 0
+
+
+def test_dismissal_gate_mirrors_the_thread_cleanup_gate():
+    assert sr.dismissal_allowed(second_opinion=False, keep_threads=False,
+                                state_ok=True, review_is_incremental=False) is True
+    assert sr.dismissal_allowed(second_opinion=True, keep_threads=False,
+                                state_ok=True, review_is_incremental=False) is False
+    assert sr.dismissal_allowed(second_opinion=False, keep_threads=True,
+                                state_ok=True, review_is_incremental=False) is False
+    assert sr.dismissal_allowed(second_opinion=False, keep_threads=False,
+                                state_ok=False, review_is_incremental=False) is False
+    assert sr.dismissal_allowed(second_opinion=False, keep_threads=False,
+                                state_ok=True, review_is_incremental=True) is False
 
 
 def test_blocking_review_dismisses_nothing():
     with mock.patch.object(sr, "_request") as req:
         assert sr.maybe_dismiss_stale_blocks(
-            "o/r", "292", "t", POSTED, "85394c40", "REQUEST_CHANGES"
+            "o/r", "292", "t", POSTED, HEAD, "REQUEST_CHANGES"
         ) == 0
     req.assert_not_called()
 
 
 def test_moved_head_dismisses_nothing():
-    def fake_request(method, url, token, payload=None):
-        if method == "GET":
-            if "reviews" in url:
-                return _reviews()
-            return {"head": {"sha": "9999999999999999999999999999999999999999"}}
-        return {}
-
-    with mock.patch.object(sr, "_request", side_effect=fake_request):
-        dismissed = sr.maybe_dismiss_stale_blocks(
-            "o/r", "292", "t", POSTED, "85394c40", "COMMENT"
-        )
+    calls = []
+    calls_fake = _fake_request(calls, head_sha="9999999999999999999999999999999999999999")
+    with mock.patch.object(sr, "_request", side_effect=calls_fake):
+        dismissed = sr.maybe_dismiss_stale_blocks("o/r", "292", "t", POSTED, HEAD, "COMMENT")
     assert dismissed == 0
+    assert not any(m == "PUT" for m, _, _ in calls)
 
 
 def test_non_blocking_review_dismisses_through_the_orchestrator():
-    def fake_request(method, url, token, payload=None):
-        if method == "GET":
-            if "reviews" in url:
-                return _reviews()
-            return {"head": {"sha": "85394c40f9a20583b573b62ae6dd8d45d934ddea"}}
-        return {}
-
-    with mock.patch.object(sr, "_request", side_effect=fake_request):
-        dismissed = sr.maybe_dismiss_stale_blocks(
-            "o/r", "292", "t", POSTED, "85394c40f9a20583b573b62ae6dd8d45d934ddea", "COMMENT"
-        )
-    assert dismissed == 2
+    calls = []
+    with mock.patch.object(sr, "_request", side_effect=_fake_request(calls)):
+        dismissed = sr.maybe_dismiss_stale_blocks("o/r", "292", "t", POSTED, HEAD, "COMMENT")
+    assert dismissed == 3
