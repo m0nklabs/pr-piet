@@ -580,6 +580,23 @@ class TestMainWiring(LockTestCase):
                              "the duplicate suppresses the POST")
             self.assertEqual(state_path.read_text(encoding="utf-8"), "clean")
 
+    def test_pre_lock_dedupe_also_records_the_existing_review_state(self):
+        duplicate = _bot_review(model="z-ai/glm-5.3", minutes_ago=0.5)
+        duplicate["body"] = (
+            "## PR-Piet review — no findings\n\n"
+            f"head `{HEAD[:8]}` · model `z-ai/glm-5.3`\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "dedupe-state"
+            rc, api = self._run_main(
+                ["--no-review-lock", "--dedupe-skipped-file", str(state_path)],
+                find_reviews=[duplicate],
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(api.indexes("POST", f"/pulls/{PR}/reviews"), [],
+                             "the pre-lock dedupe suppresses the POST")
+            self.assertEqual(state_path.read_text(encoding="utf-8"), "clean")
+
     def test_a_failed_review_read_still_posts(self):
         with mock.patch.object(
             submit_review, "acquire_review_lock", return_value=4242

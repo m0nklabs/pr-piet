@@ -991,12 +991,13 @@ def status_state_from_review_body(body: str) -> str:
     posted the existing review owns the verdict, so this run mirrors it instead
     of overwriting the status comment with its own (possibly different) verdict.
     """
-    first_line = next(
-        (line.strip() for line in (body or "").splitlines() if line.strip()), ""
-    )
-    if "nothing to review" in first_line:
+    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
+    heading = next(
+        (line for line in lines if line.startswith("#")), lines[0] if lines else ""
+    ).lower()
+    if "nothing to review" in heading:
         return "skipped"
-    if "no findings" in first_line:
+    if "no findings" in heading:
         return "clean"
     return "findings"
 
