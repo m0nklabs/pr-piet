@@ -1155,3 +1155,22 @@
   head. Tests: tests/test_dismiss_stale_blocks.py.
 - Zie de eerdere "overwogen, nog niet gebouwd"-notitie van 2026-12-24 (/recheck
   met dismissal); dit is de mechanische variant zonder adjudicator.
+
+## 2026-12-29 — Describe-crash in de fork + statuscomment bij dedupe-skip
+
+- **Fork-patch (m0nklabs/pr-agent #5, gemerged `a999cd0c9b`, 2026-12-29T09:42:28Z):**
+  `/describe` crashte op schema-invalide modeloutput (`'dict' object has no
+  attribute 'rstrip'` in `_prepare_pr_answer`), waarna `_run_describe`
+  `record_command_failure()` zette en de hele actie faalde (business-tycoon #24,
+  run 52229669114). Fix: `_join_list_value` stringifyt non-str items en een
+  non-str `description` gaat door `str()`; parametrized tests in
+  `tests/unittest/test_pr_description_output_core.py`; delta 13 in
+  PR-PIET-PATCH.md. E2E op pr-piet-test #56 groen (describe-stap gedraaid).
+- **Statuscomment bij dedupe-skip (pr-piet #35):** een door dedupe
+  overgeslagen run (parallelle auto-review + `/review`) overschreef de
+  statuscomment met zijn eigen verdict (formele review APPROVED, status
+  "findings" op pr-agent #5). `submit_review.py --dedupe-skipped-file` schrijft
+  de state van de bestaande review; de reusable workflow spiegelt die state in
+  de statusstap en zet `tier1_clean`/`tier2_clean` op false bij een dedupe-skip
+  (geen dubbele tier 2). Tests: test_submit_review_dedupe.py +
+  test_review_lock.py; suite 343 passed, 102 subtests.

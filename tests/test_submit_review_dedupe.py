@@ -80,3 +80,86 @@ class TestModelInBody(unittest.TestCase):
         self.assertEqual(
             model_in_body(previous), "deepseek/deepseek-v4.1-flash-1017"
         )
+
+
+class TestStatusStateFromReviewBody(unittest.TestCase):
+    """Een dedupe-skip spiegelt de status van de bestaande review."""
+
+    def test_headings_map_to_status_states(self):
+        from submit_review import status_state_from_review_body
+
+        self.assertEqual(
+            status_state_from_review_body("## PR-Piet review — no findings\n\nhead `abc`"),
+            "clean",
+        )
+        self.assertEqual(
+            status_state_from_review_body(
+                "## PR-Piet review — nothing to review\n\nhead `abc`"
+            ),
+            "skipped",
+        )
+        self.assertEqual(
+            status_state_from_review_body(
+                "## PR-Piet review — non-blocking findings\n\nhead `abc`"
+            ),
+            "findings",
+        )
+        self.assertEqual(
+            status_state_from_review_body(
+                "## PR-Piet review — changes requested\n\nhead `abc`"
+            ),
+            "findings",
+        )
+
+    def test_unknown_or_empty_body_defaults_to_findings(self):
+        from submit_review import status_state_from_review_body
+
+        self.assertEqual(status_state_from_review_body(""), "findings")
+        self.assertEqual(
+            status_state_from_review_body("## PR-Piet review\n\nhead `abc`"),
+            "findings",
+        )
+
+    def test_heading_is_found_case_insensitively_below_markers(self):
+        from submit_review import status_state_from_review_body
+
+        body = "<!-- marker -->\n## PR-Piet review — No Findings\n\nhead `abc`\n"
+        self.assertEqual(status_state_from_review_body(body), "clean")
+        body = "<!-- marker -->\n## PR-Piet review — Nothing To Review\n\nhead `abc`\n"
+        self.assertEqual(status_state_from_review_body(body), "skipped")
+
+
+class TestStatusStateFromRenderedBody(unittest.TestCase):
+    """Pin the parser against the headings render_review_body actually emits."""
+
+    def test_render_then_parse_round_trips_every_state(self):
+        from submit_review import render_review_body, status_state_from_review_body
+
+        def rendered(review: dict) -> str:
+            return render_review_body(
+                {"review": review}, "abcdef12", model_label="z-ai/glm-5.3"
+            )
+
+        cases = [
+            ({"key_issues_to_review": []}, "clean"),
+            ({"no_reviewable_files": True, "key_issues_to_review": []}, "skipped"),
+            ({"key_issues_to_review": [{
+                "issue_header": "[hypothetical] Maybe",
+                "issue_content": "uncertain",
+                "relevant_file": "a.py",
+                "start_line": 1,
+                "end_line": 1,
+            }]}, "findings"),
+            ({"key_issues_to_review": [{
+                "issue_header": "[verified-bug] Real",
+                "issue_content": "confirmed",
+                "relevant_file": "a.py",
+                "start_line": 1,
+                "end_line": 1,
+            }]}, "findings"),
+        ]
+        for review, expected in cases:
+            with self.subTest(review=review):
+                self.assertEqual(
+                    status_state_from_review_body(rendered(review)), expected
+                )

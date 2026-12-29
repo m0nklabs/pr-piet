@@ -984,6 +984,36 @@ def model_in_body(body: str) -> str:
     return match.group(1) if match else ""
 
 
+def status_state_from_review_body(body: str) -> str:
+    """Derive the status-comment state from an already posted PR-Piet review.
+
+    Used when this run's review is suppressed by the dedupe window: the run that
+    posted the existing review owns the verdict, so this run mirrors it instead
+    of overwriting the status comment with its own (possibly different) verdict.
+    """
+    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
+    heading = next(
+        (line for line in lines if line.startswith("#")), lines[0] if lines else ""
+    ).lower()
+    if "nothing to review" in heading:
+        return "skipped"
+    if "no findings" in heading:
+        return "clean"
+    return "findings"
+
+
+def _write_dedupe_skip_state(path: str, review: dict) -> None:
+    """Record the existing review's status state for a dedupe-skipped run."""
+    if not path:
+        return
+    try:
+        Path(path).write_text(
+            status_state_from_review_body(review.get("body") or ""), encoding="utf-8"
+        )
+    except OSError as exc:  # noqa: BLE001 - the dedupe skip itself must stand
+        print(f"kon dedupe-status niet wegschrijven ({exc})", file=sys.stderr)
+
+
 def minutes_since(timestamp: str) -> float | None:
     """Leeftijd in minuten van een ISO-8601 API-timestamp (None als onbruikbaar)."""
     if not timestamp:
@@ -1930,6 +1960,14 @@ def main() -> int:
         help="sla een duplicaat-review over als dezelfde head al binnen dit "
         "venster is gereviewed (0 = nooit dedupliceren)",
     )
+    parser.add_argument(
+        "--dedupe-skipped-file",
+        default="",
+        help="Schrijf de status-state van de bestaande review (clean|findings|"
+             "skipped) naar dit pad wanneer de review als duplicaat wordt "
+             "overgeslagen; de workflow houdt de statuscomment daarmee "
+             "consistent in plaats van zijn eigen verdict te gebruiken.",
+    )
     parser.add_argument("--model", default="",
                         help="model dat deze review maakte (voor de meta-regel)")
     parser.add_argument(
@@ -2259,6 +2297,7 @@ def main() -> int:
                 # gewoon kunnen (operator wisselt van model per commando).
                 same_model = model_in_body(rv.get("body") or "") == (args.model or "")
                 if same_model and age is not None and age <= args.dedupe_window_minutes:
+                    _write_dedupe_skip_state(args.dedupe_skipped_file, rv)
                     print(
                         f"(head {commit_sha[:8]} is {age:.1f} min geleden al "
                         f"gereviewed in review {rv.get('id')} — duplicaat "
@@ -2442,6 +2481,7 @@ def main() -> int:
                             f"voegt niets toe)",
                             file=sys.stderr,
                         )
+                    _write_dedupe_skip_state(args.dedupe_skipped_file, review)
                     return 0
             except Exception as exc:  # noqa: BLE001
                 print(f"could not run the dedupe check ({exc}); continuing",
