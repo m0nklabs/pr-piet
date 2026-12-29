@@ -391,6 +391,18 @@ pr-agent-comment op terug.
   venster uit of push een commit, anders gebeurt er na reply+resolve op een
   onveranderde head niets. De hint noemt het geconfigureerde aantal minuten
   (`answer_hint(args.dedupe_window_minutes)`) en laat de dedupe-zin weg bij 0.
+- **Dedupe-skip spiegelt de bestaande review, niet het eigen verdict
+  (2026-12-29, pr-agent#5).** Een run die door `submit_review.py` als
+  duplicaat wordt overgeslagen (zelfde head+model binnen 15 min) post geen
+  review, maar de workflow zette eerder wél de statuscomment op basis van het
+  eigen (niet-geposte) review-JSON — een parallelle run kan daardoor een
+  afwijkend verdict tonen (gezien: formele review APPROVED/0 findings, status
+  "findings"). `submit_review.py --dedupe-skipped-file` schrijft de state van
+  de bestaande review (`status_state_from_review_body`: clean/findings/
+  skipped); de submit-stap geeft `dedupe_skipped`/`dedupe_state` door als
+  step-output, de status-stap spiegelt die state en `tier1_clean`/
+  `tier2_clean` wordt false zodat de dedupe-run geen tier 2 start. Beide
+  dedupe-paden (4b-bis en de lock-hercheck 4g) schrijven het bestand.
 - **Closed/merged PR → review overgeslagen.** Als de PR al gesloten of
   gemerged is op het moment dat de run start, is een review nutteloos
   (modeltijd weggooien). `review_tier1` heeft daarom een vroege `pr-state`

@@ -601,6 +601,7 @@ jobs:
           # run de foutoutput van een andere PR print.
           out_path="$(mktemp -t pr-agent-submit.XXXXXXXX.out)"
           err_path="$(mktemp -t pr-agent-submit.XXXXXXXX.err)"
+          dedupe_skip_path="$(mktemp -t pr-agent-dedupe.XXXXXXXX)"
           # Incrementeel = push-trigger (synchronize) of een handmatige
           # "/review -i". Zonder dit signaal kan submit_review.py het niet weten:
           # de workflow zet publish_output=false, dus er is geen review-comment
@@ -632,6 +633,7 @@ jobs:
             --resolve-plan-out "${{ runner.temp }}/resolve-plan.json" \
             --since "${{ steps.ts.outputs.since }}" \
             --model "${{ steps.model.outputs.model_label }}" \
+            --dedupe-skipped-file "$dedupe_skip_path" \
             ${json_arg} \
             > "$out_path" 2> "$err_path" || rc=$?
           cat "$out_path"
@@ -640,6 +642,12 @@ jobs:
             cat "$err_path"
           fi
           rm -f "$out_path" "$err_path"
+          if [ -s "$dedupe_skip_path" ]; then
+            echo "dedupe_skipped=true" >> "$GITHUB_OUTPUT"
+            echo "dedupe_state=$(cat "$dedupe_skip_path")" >> "$GITHUB_OUTPUT"
+            echo "review als duplicaat overgeslagen — statuscomment volgt de bestaande review"
+          fi
+          rm -f "$dedupe_skip_path"
           if [ -n "${json_path:-}" ]; then rm -f "$json_path"; fi
           # Harde regel 2: een model-/gateway-fout (geen verse review-JSON en
           # geen verse review-comment => lege/afgekapte model-output) moet een
@@ -710,6 +718,12 @@ jobs:
               | grep -Eq '"no_reviewable_files"[[:space:]]*:[[:space:]]*true'; then
             no_reviewable="true"
           fi
+          if [ "${{ steps.submit.outputs.dedupe_skipped }}" = "true" ]; then
+            # Deze run postte niets (dedupe); de run die de review wél postte
+            # bepaalt de tier-2-gate. Voorkom een tweede tier 2 op een
+            # niet-gepost verdict.
+            clean="false"
+          fi
           echo "tier1_clean=${clean}" >> "$GITHUB_OUTPUT"
           echo "no_reviewable=${no_reviewable}" >> "$GITHUB_OUTPUT"
           echo "tier1_clean=${clean} no_reviewable=${no_reviewable}"
@@ -742,11 +756,19 @@ jobs:
           echo "clean-sweep: ${deleted} pr-agent sporen verwijderd"
 
           state="findings"
-          if [ "${{ steps.detect.outputs.tier1_clean }}" = "true" ]; then
-            state="clean"
-          fi
-          if [ "${{ steps.detect.outputs.no_reviewable }}" = "true" ]; then
-            state="skipped"
+          if [ "${{ steps.submit.outputs.dedupe_skipped }}" = "true" ]; then
+            # Dedupe-skip: spiegel de bestaande review, niet het eigen
+            # (niet-geposte) verdict — anders kan de statuscomment afwijken
+            # van de formele review (PR #5: APPROVED vs status 'findings').
+            state="${{ steps.submit.outputs.dedupe_state }}"
+            if [ -z "$state" ]; then state="findings"; fi
+          else
+            if [ "${{ steps.detect.outputs.tier1_clean }}" = "true" ]; then
+              state="clean"
+            fi
+            if [ "${{ steps.detect.outputs.no_reviewable }}" = "true" ]; then
+              state="skipped"
+            fi
           fi
 
           # Run-summary (operator-wens 2026-10-03): de uitslag hoort niet
@@ -977,12 +999,14 @@ jobs:
           # run de foutoutput van een andere PR print.
           out_path="$(mktemp -t pr-agent-submit.XXXXXXXX.out)"
           err_path="$(mktemp -t pr-agent-submit.XXXXXXXX.err)"
+          dedupe_skip_path="$(mktemp -t pr-agent-dedupe.XXXXXXXX)"
           python3 pr-piet/scripts/submit_review.py \
             --pr-number "${{ inputs.pr_number }}" \
             --heading "PR-Piet Review (tier 2)" \
             --resolve-plan-out "${{ runner.temp }}/resolve-plan-t2.json" \
             --since "${{ steps.ts.outputs.since }}" \
             --model "${{ steps.model.outputs.model_label }}" \
+            --dedupe-skipped-file "$dedupe_skip_path" \
             ${json_arg} \
             > "$out_path" 2> "$err_path" || rc=$?
           cat "$out_path"
@@ -991,6 +1015,12 @@ jobs:
             cat "$err_path"
           fi
           rm -f "$out_path" "$err_path"
+          if [ -s "$dedupe_skip_path" ]; then
+            echo "dedupe_skipped=true" >> "$GITHUB_OUTPUT"
+            echo "dedupe_state=$(cat "$dedupe_skip_path")" >> "$GITHUB_OUTPUT"
+            echo "second opinion als duplicaat overgeslagen — statuscomment volgt de bestaande review"
+          fi
+          rm -f "$dedupe_skip_path"
           if [ -n "${json_path:-}" ]; then rm -f "$json_path"; fi
           # Harde regel 2: lege/afgekapte model-output = rode run (exit 3).
           if [ "$rc" -ne 0 ]; then
@@ -1035,6 +1065,9 @@ jobs:
               | grep -Eq '"no_reviewable_files"[[:space:]]*:[[:space:]]*true'; then
             no_reviewable="true"
           fi
+          if [ "${{ steps.submit.outputs.dedupe_skipped }}" = "true" ]; then
+            clean="false"
+          fi
           echo "tier2_clean=${clean}" >> "$GITHUB_OUTPUT"
           echo "no_reviewable=${no_reviewable}" >> "$GITHUB_OUTPUT"
           echo "tier2_clean=${clean} no_reviewable=${no_reviewable}"
@@ -1059,11 +1092,17 @@ jobs:
           echo "clean-sweep: ${deleted} pr-agent sporen verwijderd"
 
           state="findings"
-          if [ "${{ steps.detect.outputs.tier2_clean }}" = "true" ]; then
-            state="clean"
-          fi
-          if [ "${{ steps.detect.outputs.no_reviewable }}" = "true" ]; then
-            state="skipped"
+          if [ "${{ steps.submit.outputs.dedupe_skipped }}" = "true" ]; then
+            # Spiegel de bestaande review (dedupe-skip), net als tier 1.
+            state="${{ steps.submit.outputs.dedupe_state }}"
+            if [ -z "$state" ]; then state="findings"; fi
+          else
+            if [ "${{ steps.detect.outputs.tier2_clean }}" = "true" ]; then
+              state="clean"
+            fi
+            if [ "${{ steps.detect.outputs.no_reviewable }}" = "true" ]; then
+              state="skipped"
+            fi
           fi
           {
             echo "## PR-Piet tier-2 review — ${state}"
