@@ -46,10 +46,10 @@ on:
         type: string
         default: "http://172.17.0.1:11434/v1"
       model_tier1:
-        description: "Tier-1 model (via gateway). Sinds 2026-12-19 (avond) openai/deepseek/deepseek-v4.1-flash-1214 (reasoning_effort=max; per model sinds 2026-12-19: 1214 = max, gpt-6.1-sol = medium). Op 2026-12-19 eerder openai/z-ai/glm-5.3-flash als tijdelijk terugval, omdat de Copilot-maandquota op 2026-12-18 opnieuw uitgeput raakte (HTTP 402 quota_exceeded, reset 2027-01-01); van 2026-12-01 t/m 2026-12-18 stond hier github-copilot/openai/gpt-6.1-sol. Een faal wordt altijd een rode run (harde regel 2)."
+        description: "Tier-1 model (via gateway). Sinds 2027-01-01 (na de Copilot-quota-reset) openai/github-copilot/openai/gpt-6.1-sol (closed-weights, Copilot-abonnement; reasoning_effort=medium; per model: 1214 = max, gpt-6.1-sol = medium). Van 2026-12-19 t/m 2026-12-31 was dit openai/deepseek/deepseek-v4.1-flash-1214 (reasoning_effort=max); daarvoor github-copilot/openai/gpt-6.1-sol en kort openai/z-ai/glm-5.3-flash (quota-terugval). Een faal wordt altijd een rode run (harde regel 2)."
         required: false
         type: string
-        default: "openai/deepseek/deepseek-v4.1-flash-1214"
+        default: "openai/github-copilot/openai/gpt-6.1-sol"
       model_tier2:
         description: "Tier-2 second-opinion model — draait NIET automatisch (enable_tier2 default false); handmatig via een /review2-comment."
         required: false
@@ -59,7 +59,7 @@ on:
         description: "Alleen voor de weergave in de check-naam, zonder de openai/-routingprefix (bv. gpt-6.1-sol). Puur cosmetisch: het echte model komt uit model_tier1."
         required: false
         type: string
-        default: "deepseek-v4.1-flash-1214"
+        default: "gpt-6.1-sol"
       enable_tier2:
         description: "Tier 2 (second opinion) AUTOMATISCH aan/uit — default false; /review2 werkt altijd, ongeacht deze vlag."
         required: false
@@ -444,7 +444,8 @@ jobs:
           # dus het pad is het CONTAINER-pad (/github/workspace), niet het
           # runner-pad. (repo-local .pr_agent.toml + env overriden dit.)
           PR_AGENT_EXTRA_CONFIG_URL: /github/workspace/.pr_piet/.pr_agent.toml
-          # Modellen: open-weights, GEEN fallback.
+          # Model: tier-1 default via github-copilot (Copilot-abonnement,
+          # closed-weights); overrides via de open-weights-allowlist; GEEN fallback.
           config.model: ${{ steps.model.outputs.model }}
           # Route-afhankelijk: de github-copilot-bridge weigert alles
           # behalve temperature=1 zolang reasoning actief is; de

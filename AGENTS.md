@@ -25,34 +25,37 @@ Andere m0nklabs-repos gebruiken PR-Piet via:
    dsh-richtlijn over achtergrond-jobs: nooit busy-pollen in de hoofdlus.)
 1. **Modelbeleid — de poort hangt af van WIE het vraagt** (operator-besluit
    2026-10-26: "alles wat guardian serveert is allowed voor @m0nk111").
-   - **Tier-1 default = `openai/deepseek/deepseek-v4.1-flash-1214`** met
-     **effort per model** (operator-besluit 2026-12-19: "deepseek 1214 als
-     default reviewer, op max effort"; later: "sol moet altijd op medium
-     draaien, 1214 altijd op max"): `parse_review_command.py` emit
+   - **Tier-1 default = `openai/github-copilot/openai/gpt-6.1-sol`** sinds
+     2027-01-01 (operator-besluit na de Copilot-quota-reset van die datum;
+     closed-weights via het Copilot-abonnement, `temperature=1` via de bridge,
+     `reasoning_effort=medium`). **Effort per model** (operator-besluit
+     2026-12-19: "sol moet altijd op medium draaien, 1214 altijd op max"):
+     `parse_review_command.py` emit
      `reasoning_effort` model-afhankelijk — `max` voor
      `deepseek-v4.1-flash-1214`, `medium` voor `gpt-6.1-sol` en `medium`
      voor de rest; de workflow zet
      `config.reasoning_effort: ${{ steps.model.outputs.reasoning_effort }}`
      in beide tiers, dus ook een `/review=<model>`-override krijgt de
-     bijpassende effort. Open-weights, via de gateway; de parser
-     zet `temperature=1` op de route (officiële DeepSeek-sampling-aanbeveling:
-     temperature 1.0, top_p 1.0). **Historie:** van 2026-12-01 t/m
-     2026-12-18 stond hier `openai/github-copilot/openai/gpt-6.1-sol`
-     (closed-weights, factureert op de Copilot-abonnement-quota, `temperature=1`
-     via de bridge); op 2026-12-19 viel tier-1 eerst kort terug op
+     bijpassende effort. **Historie:** van 2026-12-19 t/m 2026-12-31 was de
+     default `openai/deepseek/deepseek-v4.1-flash-1214` op `max` effort
+     (open-weights via de gateway; de parser zette `temperature=1` volgens de
+     officiële DeepSeek-sampling-aanbeveling). Die faalde op grote PR's
+     herhaaldelijk met `finish_reason: length` + lege content of
+     niet-parseerbare YAML (oelala #406: 7 mislukte runs op één dag, ~210
+     runner-minuten), reden voor de terugkeer naar gpt-6.1-sol. Op 2026-12-19
+     viel tier-1 eerst kort terug op
      `openai/z-ai/glm-5.3-flash` omdat de Copilot-maandquota op 2026-12-18
      opnieuw uitgeput raakte (elke review `HTTP 402 quota_exceeded`, reset
-     2027-01-01); van 2026-11-24 t/m 2026-12-01 stond tier-1 ook al op
-     `glm-5.3-flash` (zelfde oorzaak). **Terug naar gpt-6.1-sol** (als de quota
-     na de reset van 2027-01-01 weer op is): `model_tier1` →
-     `openai/github-copilot/openai/gpt-6.1-sol`, `model_tier1_label` →
-     `gpt-6.1-sol`; `override=true` en `temperature=1` volgen automatisch uit de
-     route. Let bij deepseek/flash op de faalmodus die ooit de reden voor
-     closed-weights was: `finish_reason: length` met lege content op reuzen-PR's.
+     2027-01-01); van 2026-12-01 t/m 2026-12-18 stond hier
+     `openai/github-copilot/openai/gpt-6.1-sol`, en van 2026-11-24 t/m
+     2026-12-01 `glm-5.3-flash` (zelfde oorzaak). Wisselen gebeurt met
+     `model_tier1` → `openai/github-copilot/openai/gpt-6.1-sol`,
+     `model_tier1_label` → `gpt-6.1-sol`; `override=true` en `temperature=1`
+     volgen automatisch uit de route.
      Tier-2 blijft `openai/z-ai/glm-5.3` (open-weights). De default staat in de
      reusable workflow (`model_tier1` + cosmetische `model_tier1_label`); geen
      enkele caller overschrijft hem, dus één wijziging werkt org-breed —
-     inclusief de automatische reviews in alle 49 repos.
+     inclusief de automatische reviews in alle 64 callers.
    - **Override-poort voor andere actoren: alleen open-weights**, via
      `config/models.allowed.yaml` (de allowlist gate't overschrijvingen, niet
      de default).
@@ -168,7 +171,7 @@ doel-repo/.github/workflows/pr-piet.yml (caller: triggers + secrets)
        │                    The-PR-Agent/pr-agent; patch: conditional
        │                    suggested_fix veld, zie PR-PIET-PATCH.md daar)
        │                    met artifact_path=.pr_piet/context.md,
-       │                    model=<inputs.model_tier1> (default openai/deepseek/deepseek-v4.1-flash-1214; effort per model: 1214=max, gpt-6.1-sol=medium),
+       │                    model=<inputs.model_tier1> (default openai/github-copilot/openai/gpt-6.1-sol; effort per model: 1214=max, gpt-6.1-sol=medium),
        │                    (zie harde regel 1)
        │                    fallback_models=[], OPENAI.API_BASE=gateway
        │                    → detect_review_clean.py (tier1_clean output)

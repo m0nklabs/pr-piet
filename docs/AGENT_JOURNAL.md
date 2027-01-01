@@ -1174,3 +1174,24 @@
   de statusstap en zet `tier1_clean`/`tier2_clean` op false bij een dedupe-skip
   (geen dubbele tier 2). Tests: test_submit_review_dedupe.py +
   test_review_lock.py; suite 343 passed, 102 subtests.
+
+## 2027-01-01 — Tier-1 default terug naar gpt-6.1-sol (na Copilot-quota-reset)
+
+- De Copilot-maandquota van account m0nk111 (`individual_max`) reset om
+  2027-01-01T00:00:00Z. Proefcall via de gateway om 00:00:45Z op
+  `github-copilot/openai/gpt-6.1-sol` en `gpt-6-astra` → HTTP 200
+  (`premium_interactions` 19999/20000, volgende reset 2027-02-01). Om 23:31Z
+  was het nog HTTP 402 ("Copilot upstream rejected the request",
+  `premium_interactions` remaining -2497).
+- Operator-besluit 2026-12-31: zodra de quota open is, de tier-1 default terug
+  op gpt-6.1-sol. In `reusable-pr-piet.yml`: `model_tier1` →
+  `openai/github-copilot/openai/gpt-6.1-sol`, `model_tier1_label` →
+  `gpt-6.1-sol`; per-model effort blijft (gpt-6.1-sol = medium, 1214 = max) en
+  `temperature=1`/`override` volgen de route. README/AGENTS bijgewerkt;
+  `tests/test_workflow_tier1_default.py` pint de defaults.
+- Aanleiding: deepseek-v4.1-flash-1214 (open-weights, max effort) faalde op
+  grote PR's herhaaldelijk — oelala #406: 7 mislukte runs op één dag (~210
+  runner-minuten), afwisselend `finish_reason: length` met lege content en
+  niet-parseerbare YAML; bird-survival-godot #119 1× length-empty. Die PR's
+  zijn alsnog gereviewd/merged; het falen kostte wel runner-tijd en
+  handmatige retries.
