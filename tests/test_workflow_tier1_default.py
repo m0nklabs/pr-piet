@@ -20,11 +20,12 @@ class TestTier1Default(unittest.TestCase):
 
     def test_tier1_default_is_the_copilot_gpt_6_1_sol_route(self):
         inputs = self._inputs()
+        default = inputs["model_tier1"]["default"]
+        self.assertEqual(default, "openai/github-copilot/openai/gpt-6.1-sol")
+        # The cosmetic label must track the model's last path segment.
         self.assertEqual(
-            inputs["model_tier1"]["default"],
-            "openai/github-copilot/openai/gpt-6.1-sol",
+            inputs["model_tier1_label"]["default"], default.rsplit("/", 1)[-1]
         )
-        self.assertEqual(inputs["model_tier1_label"]["default"], "gpt-6.1-sol")
 
 
 if __name__ == "__main__":

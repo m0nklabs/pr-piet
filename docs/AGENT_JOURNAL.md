@@ -1189,6 +1189,9 @@
   `gpt-6.1-sol`; per-model effort blijft (gpt-6.1-sol = medium, 1214 = max) en
   `temperature=1`/`override` volgen de route. README/AGENTS bijgewerkt;
   `tests/test_workflow_tier1_default.py` pint de defaults.
+- Caller-check (2027-01-01): alle 64 caller-workflows (`.github/workflows/pr-piet.yml`)
+  van de inventarisatie gelezen; 0 daarvan geven `model_tier1`/`model_tier1_label`
+  mee (geen non-comment referentie) — de org-default is dus de enige bron.
 - Aanleiding: deepseek-v4.1-flash-1214 (open-weights, max effort) faalde op
   grote PR's herhaaldelijk — oelala #406: 7 mislukte runs op één dag (~210
   runner-minuten), afwisselend `finish_reason: length` met lege content en
